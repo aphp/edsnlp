@@ -5,7 +5,15 @@ from contextlib import nullcontext
 
 from tqdm import tqdm
 
-from edsnlp.core.stream import Stream, StreamSentinel
+from edsnlp.core.stream import (
+    Stream,
+    StreamRecord,
+    StreamSentinel,
+    fail_stream_record_batch_,
+    unwrap_stream_record,
+    update_stream_record_batch_,
+)
+from edsnlp.utils.batching import BatchTimeoutSentinel
 
 doc_size_fns = {
     "words": len,
@@ -68,12 +76,35 @@ def execute_simple_backend(stream: Stream):
 
         def wrapped(batches):
             for batch in batches:
+                if isinstance(batch, BatchTimeoutSentinel):  # pragma: no cover
+                    yield batch
+                    continue
+                if isinstance(batch, StreamSentinel):  # pragma: no cover
+                    yield batch
+                    continue
+                if batch and isinstance(batch[0], StreamRecord):
+                    pending = [item for item in batch if item.error is None]
+                    if not pending:  # pragma: no cover
+                        yield batch
+                        continue
+                else:
+                    pending = batch
                 with autocast_ctx, inference_mode_ctx, no_grad_ctx:
-                    batch_id = hash(tuple(id(x) for x in batch))
+                    batch_id = hash(tuple(id(x) for x in pending))
                     torch_pipe.enable_cache(batch_id)
-                    batch = torch_pipe.batch_process(batch)
-                    if disable_after:
-                        torch_pipe.disable_cache(batch_id)
+                    try:
+                        res = torch_pipe.batch_process(
+                            [unwrap_stream_record(item) for item in pending]
+                        )
+                    except BaseException as exc:  # noqa: BLE001
+                        if batch and isinstance(batch[0], StreamRecord):
+                            yield fail_stream_record_batch_(batch, exc)
+                            continue
+                        raise  # pragma: no cover
+                    finally:
+                        if disable_after:
+                            torch_pipe.disable_cache(batch_id)
+                    batch = update_stream_record_batch_(batch, res)
                 yield batch
 
         return wrapped
@@ -82,7 +113,13 @@ def execute_simple_backend(stream: Stream):
         bar = tqdm(smoothing=0.1, mininterval=5.0, disable=not show_progress)
 
         with bar, stream.eval():
-            items = reader.read_records()
+            # A reader with `batch_wait_timeout` (ie a queue reader) waits for the
+            # records itself, so it is the one that tells the batchers when to cut
+            items = (
+                reader.read_records()
+                if reader.batch_wait_timeout is None
+                else reader.read_records_with_batch_timeout()
+            )
 
             for stage_idx, stage in enumerate(stages):
                 for op in stage.cpu_ops:
@@ -110,7 +147,7 @@ def execute_simple_backend(stream: Stream):
                     yield item
             else:
                 for item in items:
-                    if not isinstance(item, StreamSentinel):
+                    if not isinstance(item, (StreamSentinel, BatchTimeoutSentinel)):
                         bar.update(1)
                         yield item
 

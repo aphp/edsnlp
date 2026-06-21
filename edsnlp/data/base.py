@@ -1,5 +1,7 @@
 import random
+import time
 import warnings
+from queue import Empty, Queue
 from typing import (
     Any,
     Callable,
@@ -15,10 +17,13 @@ from confit import VisibleDeprecationWarning, validate_arguments
 from typing_extensions import Literal
 
 from ..core.stream import Stream
+from ..utils.batching import BATCH_TIMEOUT_SENTINEL
 from ..utils.collections import flatten, shuffle
 from ..utils.stream_sentinels import DatasetEndSentinel
 from ..utils.typing import AsList
 from .converters import FILENAME, get_dict2doc_converter, get_doc2dict_converter
+
+QUEUE_STOP = object()
 
 
 def validate_schema_overrides(columns, schema_overrides):
@@ -58,6 +63,9 @@ class BaseReader:
     emitted_sentinels: set
     shuffle: Union[str, Literal[False]]
     rng: random.Random
+    # Maximum time in seconds that a partial batch waits for more records, only set
+    # on a reader whose source may stay empty for a while (see `QueueReader`)
+    batch_wait_timeout: Optional[float] = None
 
     def read_records(self) -> Iterable[Any]:
         raise NotImplementedError()
@@ -161,6 +169,108 @@ class IterableReader(MemoryBasedReader):
                 break
 
 
+class QueueReader(MemoryBasedReader):
+    """
+    The QueueReader is the source of a live stream: it gives the records put in its
+    `queue`, for instance by a `StreamExecutor`, until `close` is called.
+
+    Since new records may stop coming at any time, a record waits at most
+    `batch_wait_timeout` seconds in a partial batch: once this time is over, the batch
+    is cut as soon as no other record is available. The clock starts at the first
+    record read after the previous timeout, so a partial batch that follows full
+    batches may be cut sooner. The code that waits for the records in front of the
+    batcher applies this rule:
+
+    - with the simple backend, the batcher reads `queue` through
+      `read_records_with_batch_timeout`
+    - with the multiprocessing backend, the main process only passes the records
+      along (`read_records`), and each CPU worker applies the rule on the queue it
+      receives them from
+
+    Parameters
+    ----------
+    queue
+        Queue of the main process that contains the submitted records, absent from
+        the copies of the reader in the CPU workers
+    batch_wait_timeout
+        Maximum time in seconds that a record waits in a partial batch, or None to
+        wait until the batch is full
+    """
+
+    DATA_FIELDS = ("queue",)
+
+    def __init__(
+        self,
+        queue: Optional[Queue] = None,
+        batch_wait_timeout: Optional[float] = None,
+    ):
+        super().__init__()
+        if batch_wait_timeout is not None and batch_wait_timeout < 0:
+            raise ValueError("batch_wait_timeout must be greater than or equal to zero")
+        self.queue = queue if queue is not None else Queue()
+        self.batch_wait_timeout = batch_wait_timeout
+        self.emitted_sentinels = set()
+        self.shuffle = False
+
+    def read_records(self) -> Iterable[Any]:
+        """
+        Yield the records of the queue as they come, with no batch timeout. The main
+        process of the multiprocessing backend gives them to the CPU workers.
+        """
+        while True:
+            item = self.queue.get()
+            if item is QUEUE_STOP:
+                break
+            yield item
+
+    def read_records_with_batch_timeout(self) -> Iterable[Any]:
+        """
+        Yield the records of the queue to a batcher of the same thread (simple
+        backend), and a `BATCH_TIMEOUT_SENTINEL` when this batcher should cut its batch
+        """
+        deadline = None
+        while True:
+            # The clock starts at the first record read after the previous timeout.
+            # Once it is over, we still take the records that are already in the
+            # queue, and we only tell the batcher to cut when the queue is empty
+            try:
+                item = self.queue.get(
+                    timeout=None
+                    if deadline is None
+                    else max(0, deadline - time.monotonic())
+                )
+            except Empty:
+                yield BATCH_TIMEOUT_SENTINEL
+                deadline = None
+                continue
+
+            if item is QUEUE_STOP:
+                break
+            if deadline is None:
+                deadline = time.monotonic() + self.batch_wait_timeout
+            yield item
+
+    def close(self) -> None:
+        self.queue.put(QUEUE_STOP)
+
+    def __getstate__(self):
+        # The queue stays in the main process, so the copy of the reader that a CPU
+        # worker loads has none
+        state = dict(self.__dict__)
+        state["queue"] = None
+        return state
+
+    def __copy__(self):
+        # `copy` would go through `__getstate__` and lose the queue, while a stream
+        # derived from this one (eg with `map`) must read the same queue
+        reader = self.__class__.__new__(self.__class__)
+        reader.__dict__ = dict(self.__dict__)
+        return reader
+
+    def __repr__(self):
+        return f"{self.__class__.__name__}(queue={object.__repr__(self.queue)})"
+
+
 @validate_arguments
 def from_iterable(
     data: Any,
@@ -240,6 +350,46 @@ def from_iterable(
         for conv in converter:
             conv, kwargs = get_dict2doc_converter(conv, kwargs)
             data = data.map(conv, kwargs=kwargs)
+    return data
+
+
+@validate_arguments
+def from_queue(
+    queue: Optional[Queue] = None,
+    converter: Optional[AsList[Union[str, Callable]]] = None,
+    batch_wait_timeout: Optional[float] = 0.02,
+    **kwargs,
+) -> Stream:
+    """
+    Build a live stream from a queue.
+
+    Items submitted to the queue are read once and processed in the order they arrive.
+    The stream stops when its reader is closed. You should mostly use this when
+    you wrap a stream in an executor (via `.executor()`)
+
+    Parameters
+    ----------
+    queue
+        Input queue, or a new in-process queue when omitted
+    converter
+        Converter applied to each submitted value before the stream operations
+    batch_wait_timeout
+        Maximum time, in seconds, that an item waits in a partial batch for more
+        items. Once it is over, the batch is processed as soon as no other item
+        is waiting. With None, a batch is only processed when it is full, so the
+        last items wait until others are submitted.
+    kwargs
+        Options passed to the converter
+
+    Returns
+    -------
+    Stream
+        Live stream consumed by `Stream.executor`
+    """
+    data = Stream(QueueReader(queue=queue, batch_wait_timeout=batch_wait_timeout))
+    for conv in converter or []:
+        conv, kwargs = get_dict2doc_converter(conv, kwargs)
+        data = data.map(conv, kwargs=kwargs)
     return data
 
 

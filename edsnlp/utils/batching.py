@@ -23,6 +23,28 @@ from .typing import Validated
 T = TypeVar("T")
 
 
+class BatchTimeoutSentinel:
+    """
+    The BatchTimeoutSentinel is the marker that the reader of a queue gives to the
+    batcher that follows it in the same thread, to make this batcher cut the batch it
+    is building even though it is not full (see `QueueReader`). It has a single
+    instance, `BATCH_TIMEOUT_SENTINEL`, and never goes through a queue.
+    """
+
+    instance = None
+
+    def __new__(cls, *args, **kwargs):
+        if cls.instance is None:
+            cls.instance = super().__new__(cls)
+        return cls.instance
+
+    def __repr__(self):  # pragma: no cover
+        return "BATCH_TIMEOUT_SENTINEL"
+
+
+BATCH_TIMEOUT_SENTINEL = BatchTimeoutSentinel()
+
+
 class BatchSizeArg(Validated):
     """
     Batch size argument validator / caster for confit/pydantic
@@ -98,6 +120,12 @@ def batchify(
     batch = []
     num_items = 0
     for item in iterable:
+        if isinstance(item, BatchTimeoutSentinel):
+            if num_items > 0 and not drop_last:
+                yield batch
+            batch = []
+            num_items = 0
+            continue
         if isinstance(item, StreamSentinel):
             if sentinel_mode == "split":
                 if num_items > 0:
@@ -108,12 +136,18 @@ def batchify(
             elif sentinel_mode == "keep":
                 batch.append(item)
             continue
-        if num_items >= batch_size:
+        if num_items >= batch_size and (drop_last or sentinel_mode == "keep"):
             yield batch
             batch = []
             num_items = 0
         batch.append(item)
         num_items += 1
+        # A full batch leaves now and not when the next item comes, since the next
+        # item of a live stream (see `QueueReader`) may come much later
+        if num_items >= batch_size and not drop_last and sentinel_mode != "keep":
+            yield batch
+            batch = []
+            num_items = 0
     if num_items > 0 and not drop_last:
         yield batch
 
@@ -154,6 +188,13 @@ def batchify_by_length_sum(
     total = 0
     num_items = 0
     for item in iterable:
+        if isinstance(item, BatchTimeoutSentinel):
+            if num_items > 0 and not drop_last:
+                yield batch
+            batch = []
+            total = 0
+            num_items = 0
+            continue
         if isinstance(item, StreamSentinel):
             if sentinel_mode == "split":
                 if len(batch) > 0:
@@ -174,6 +215,12 @@ def batchify_by_length_sum(
         batch.append(item)
         num_items += 1
         total += count
+        # A full batch leaves now and not when the next item comes
+        if total >= batch_size and not drop_last:
+            yield batch
+            batch = []
+            total = 0
+            num_items = 0
     if num_items > 0 and not drop_last:
         yield batch
 
@@ -213,6 +260,13 @@ def batchify_by_padded(
     num_items = 0
     max_words = 0
     for item in iterable:
+        if isinstance(item, BatchTimeoutSentinel):
+            if num_items > 0 and not drop_last:
+                yield batch
+            batch = []
+            num_items = 0
+            max_words = 0
+            continue
         if isinstance(item, StreamSentinel):
             if sentinel_mode == "split":
                 if len(batch) > 0:
@@ -234,6 +288,12 @@ def batchify_by_padded(
         batch.append(item)
         num_items += 1
         max_words = next_count
+        # A full batch leaves now and not when the next item comes
+        if num_items * max_words >= batch_size and not drop_last:
+            yield batch
+            batch = []
+            num_items = 0
+            max_words = 0
     if num_items > 0 and not drop_last:
         yield batch
 
@@ -422,6 +482,13 @@ def stat_batchify(key):
         total = 0
         exact_key = None
         for item in iterable:
+            if isinstance(item, BatchTimeoutSentinel):
+                if num_items > 0 and not drop_last:
+                    yield batch
+                batch = []
+                num_items = 0
+                total = 0
+                continue
             if isinstance(item, StreamSentinel):
                 if sentinel_mode == "split":
                     if num_items > 0:
@@ -456,6 +523,12 @@ def stat_batchify(key):
             total += value
             batch.append(item)
             num_items += 1
+            # A full batch leaves now and not when the next item comes
+            if total >= batch_size and not drop_last:
+                yield batch
+                batch = []
+                num_items = 0
+                total = 0
         if num_items > 0 and not drop_last:
             yield batch
 

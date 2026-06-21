@@ -219,3 +219,82 @@ Note that these batch functions are only available under specific conditions:
 - either `backend="simple"` or static worker assignment if `backend="multiprocessing"`, while `worker_assignment="auto"`
   selects static assignment when a batching operation requires these boundaries
 - if every op before was elementwise (e.g. `map()`, `map_gpu()`, `map_pipeline()` and no generator function), or `sentinel_mode` was explicitly set to `"split"` in `map_batches()`, otherwise the sentinel are dropped by default when the user requires batching.
+
+## Processing documents on demand
+
+The streams above read a source until it is exhausted. An API or an interactive app receives its documents a few at a time instead, at any moment, and calling `nlp(text)` on each of them would process them one by one, without batches or workers. For this case, [`edsnlp.data.from_queue`][edsnlp.data.base.from_queue] builds a stream that reads a queue instead of a file, and [`stream.executor()`][edsnlp.core.stream.Stream.executor] runs this stream in the background and lets you submit documents to it:
+
+```python
+import asyncio
+
+import edsnlp, edsnlp.pipes as eds
+
+nlp = edsnlp.blank("eds")
+nlp.add_pipe(eds.sentences())
+nlp.add_pipe(eds.matcher(terms={"covid": ["covid", "coronavirus"]}))
+nlp.add_pipe(eds.negation())
+
+
+def to_json(doc):
+    return [(ent.text, ent._.negation) for ent in doc.ents]
+
+
+stream = edsnlp.data.from_queue().map_pipeline(nlp).set_processing(batch_size=32)
+
+
+async def main():
+    async with stream.executor(converter=to_json) as executor:
+        # e.g. two requests received at the same time by an API
+        return await asyncio.gather(
+            executor.submit("Pas de covid."),
+            executor.submit("Patient atteint du coronavirus."),
+        )
+
+
+asyncio.run(main())
+# Out: [[('covid', True)], [('coronavirus', False)]]
+```
+
+`executor.submit(doc)` takes one document and returns an awaitable that gives the result for this document.
+
+### Batches
+
+You never submit a batch: the stream makes its batches of `batch_size` out of the documents that are waiting, whoever submitted them. So 100 requests of one document are batched like one request of 100 documents, and the documents of one request can end up in different batches, mixed with those of other requests. Each awaitable completes as soon as its document is processed, without waiting for the others.
+
+Under a low load, a batch may take a long time to fill. `batch_wait_timeout` is the maximum time in seconds that a document waits for its batch to be full:
+
+- `0.02` (default): batches are fuller under load, and a document submitted alone is answered at most 20 ms later
+- `0`: a document is processed with those already waiting, and never waits for the next ones
+- `None`: a batch is only processed when it is full, so the last documents wait until others are submitted
+
+### Workers
+
+The stream runs with the options given to [`set_processing`][edsnlp.core.stream.Stream.set_processing], like any other stream: in a background thread of your process by default, and in worker processes when you set `num_cpu_workers` or `num_gpu_workers`. Leaving the `async with` block (or calling `executor.close()`) lets the documents already submitted finish, then stops the stream and its workers.
+
+### Errors
+
+An exception does not stop an executor. It is raised by the awaitable of the document that caused it, and the other documents are processed as usual. There is one case where a document fails because of another one: an exception raised while a whole batch is processed, e.g. an out-of-memory error in the forward pass of a deep-learning component, is raised for every document of this batch.
+
+This only holds for executors. In the other streams of this page, the first exception stops the stream and is raised where you iterate over it or write it.
+
+!!! warning "A worker process that dies is not replaced"
+
+    When a worker process is killed (e.g. by the system for lack of memory), the documents it was processing are never answered, while the other workers keep processing theirs. Put a timeout on the awaitables, and restart the process when it expires.
+
+### Read from a queue with `edsnlp.data.from_queue()` {: #edsnlp.data.base.from_queue }
+
+::: edsnlp.data.base.from_queue
+    options:
+        heading_level: 3
+        sections: ['text', 'parameters']
+        header: false
+        show_source: false
+
+### And process it with `.executor()` {: #edsnlp.core.stream.Stream.executor }
+
+::: edsnlp.core.stream.Stream.executor
+    options:
+        heading_level: 3
+        sections: ['text', 'parameters']
+        header: false
+        show_source: false

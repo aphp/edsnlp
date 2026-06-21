@@ -60,6 +60,8 @@ docs = edsnlp.data.from_pandas(
 docs = docs.map_pipeline(nlp)
 ```
 
+When a row cannot become a Doc, e.g. because a field is missing, raise an `InputConverterError` (from `edsnlp.data.converters`) with a message about this row. The [API server](/tutorials/deploying-as-an-api) sends this message back to the client that sent the row, while it hides every other exception.
+
 ### Writing to a custom schema
 
 ```{ .python .no-check }

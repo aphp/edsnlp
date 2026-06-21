@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- New `edsnlp.data.converters.InputConverterError`, the exception that an input converter raises on an object that it cannot read. The `omop` converter now raises it on an object without `note_text`, instead of a `KeyError`.
+- New `edsnlp.data.from_queue` reader and `Stream.executor()` method to process docs on demand, e.g. in an API: `await executor.submit(doc)` returns the processed doc, or what `executor(converter=...)` makes of it as in the writers, and docs submitted at the same time are batched together. A doc waits at most 20 ms for its batch to be full, which you can change with `from_queue(batch_wait_timeout=...)`.
+
 ### Changed
 
 - `edsnlp.package` now uses `uv_build` as a build backend instead of hatchling, speeding up model packaging by a factor up to 2 for large models

@@ -36,11 +36,16 @@ from tqdm import tqdm
 from edsnlp.core.stream import (
     Stage,
     Stream,
+    StreamRecord,
     StreamSentinel,
+    fail_stream_record_batch_,
+    unwrap_stream_record,
+    update_stream_record_batch_,
 )
 from edsnlp.core.torch_component import hash_batch
 from edsnlp.data.base import BatchWriter
 from edsnlp.reducers import pickler_dont_save_module_dict
+from edsnlp.utils.batching import BATCH_TIMEOUT_SENTINEL, BatchTimeoutSentinel
 from edsnlp.utils.collections import (
     batch_compress_dict,
     decompress_dict,
@@ -963,6 +968,13 @@ class CPUWorker(Worker):
             last_task_idx = -1
             static = assignment == "static"
             schedule = self.stage_schedule[stage]
+            # Only the first stage reads the records of the source. When this source
+            # may stay empty for a while (ie a queue reader with `batch_wait_timeout`),
+            # we start a clock at the first record read after the previous timeout.
+            # Once it is over we still take the records that are already in the queue,
+            # and we tell the batcher of this stage to cut when the queue is empty
+            batch_wait = self.stream.reader.batch_wait_timeout if stage == 0 else None
+            deadline = None
 
             while self.num_producers_alive[stage] > 0:
                 if self.stop and not stop_mode:  # pragma: no cover
@@ -993,10 +1005,16 @@ class CPUWorker(Worker):
 
                 name = f"from-{prod}_to-stage-{stage}_of-{self.uid}"
                 queue = self.data_queues[name]
+                timeout = WORKER_STOP_CHECK_INTERVAL
+                if deadline is not None:
+                    timeout = min(timeout, max(0, deadline - time.monotonic()))
                 t = time.time()
                 try:
-                    item = queue.get(timeout=WORKER_STOP_CHECK_INTERVAL)
-                except Empty:  # pragma: no cover
+                    item = queue.get(timeout=timeout)
+                except Empty:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        deadline = None
+                        yield BATCH_TIMEOUT_SENTINEL
                     continue
                 if stage > 0:
                     last_task_idx = task_idx
@@ -1006,6 +1024,8 @@ class CPUWorker(Worker):
                     schedule[:] = [s if s != prod else None for s in schedule]
                     self.num_producers_alive[stage] -= 1
                     continue
+                if batch_wait is not None and deadline is None:
+                    deadline = time.monotonic() + batch_wait
                 if (
                     stage == 0
                     and read_tasks_in_main
@@ -1025,15 +1045,30 @@ class CPUWorker(Worker):
             result = batch_from_shm(result)
             x = self.active_batches[stage - 1]
             slot = next(s for s in x if s[0] == batch_id)
-            _, docs, inputs, output = slot
+            _, docs, inputs, output, pending = slot
+            has_records = docs and isinstance(docs[0], StreamRecord)
             if output is not None:  # pragma: no cover
                 docs = output
             elif isinstance(result, Exception):
-                raise result
-            elif postprocess is None:
-                docs = result
+                if has_records:
+                    docs = fail_stream_record_batch_(docs, result)
+                else:
+                    raise result
             else:
-                docs = postprocess(docs, result, inputs)
+                unwrapped_docs = [unwrap_stream_record(doc) for doc in pending]
+                try:
+                    processed = (
+                        result
+                        if postprocess is None
+                        else postprocess(unwrapped_docs, result, inputs)
+                    )
+                except Exception as exc:  # pragma: no cover
+                    if has_records:
+                        docs = fail_stream_record_batch_(docs, exc)
+                    else:
+                        raise
+                else:
+                    docs = update_stream_record_batch_(docs, processed)
             if self.stages[stage].gpu_op is not None and batch_id in self.batch_devices:
                 next_batch_id = (
                     str(hash(tuple(id(x) for x in docs)))[-8:] + "-" + self.uid
@@ -1057,8 +1092,10 @@ class CPUWorker(Worker):
         torch_pipe = self.stages[stage].gpu_op
         for docs in items:
             if isinstance(docs, StreamSentinel):  # pragma: no cover
-                self.active_batches[stage].append([None, None, None, docs])
+                self.active_batches[stage].append([None, None, None, docs, None])
                 continue
+            has_records = docs and isinstance(docs[0], StreamRecord)
+            pending = [d for d in docs if d.error is None] if has_records else docs
             batch_id = str(hash(tuple(id(x) for x in docs)))[-8:] + "-" + self.uid
             if stage == 0:
                 gpu_idx = self.schedule[task_idx % len(self.schedule)]
@@ -1069,18 +1106,43 @@ class CPUWorker(Worker):
                 # can return batches in another order, so reuse the previous device
                 gpu_idx = self.batch_devices[batch_id]
             task_idx += 1
-            torch_pipe.enable_cache(batch_id)
-            if hasattr(torch_pipe, "preprocess"):
-                inputs = [torch_pipe.preprocess(doc) for doc in docs]
-                batch = decompress_dict(list(batch_compress_dict(inputs)))
-                batch = torch_pipe.collate(batch)
-            else:
-                batch = torch_pipe.prepare_batch(docs, device=None)
-                inputs = None
-            hash_batch(batch)
-            batch = batch_to_shm(batch, self.shm_dir)
+            output = None
+            if pending:
+                torch_pipe.enable_cache(batch_id)
+                unwrapped_docs = [unwrap_stream_record(doc) for doc in pending]
+                try:
+                    if hasattr(torch_pipe, "preprocess"):
+                        inputs = [torch_pipe.preprocess(x) for x in unwrapped_docs]
+                        batch = decompress_dict(list(batch_compress_dict(inputs)))
+                        batch = torch_pipe.collate(batch)
+                    else:
+                        batch = torch_pipe.prepare_batch(unwrapped_docs, device=None)
+                        inputs = None
+                    hash_batch(batch)
+                    batch = batch_to_shm(batch, self.shm_dir)
+                except Exception as exc:  # pragma: no cover
+                    if has_records:
+                        output = fail_stream_record_batch_(docs, exc)
+                        inputs = batch = None
+                        pending = []
+                    else:
+                        raise
+            else:  # pragma: no cover
+                inputs = batch = None
+                output = docs
 
-            self.active_batches[stage].append([batch_id, docs, inputs, None])
+            self.active_batches[stage].append([batch_id, docs, inputs, output, pending])
+
+            if not pending:  # pragma: no cover
+                name = f"from-{gpu_idx}_to-stage-{stage + 1}_of-{self.uid}"
+                queue = self.data_queues[name]
+                t = time.time()
+                queue.put((batch_id, None))
+                self.waiting_times["put-" + name] += time.time() - t
+                if stage == len(self.stages) - 2:
+                    torch_pipe.disable_cache(batch_id)
+                    self.batch_devices.pop(batch_id, None)
+                continue
 
             name = f"from-{self.uid}_to-stage-{stage}_of-{gpu_idx}"
             queue = self.data_queues[name]
@@ -1104,6 +1166,7 @@ class CPUWorker(Worker):
 
     def send_results(self, items):
         writer = self.stream.writer
+        items = (item for item in items if not isinstance(item, BatchTimeoutSentinel))
         if writer is not None:
             items = (
                 writer.handle_record(rec)

@@ -47,6 +47,8 @@ def snake_case(s):
 
 
 class ModuleName(str, Validated):
+    """Validate Python distribution and module names"""
+
     def __new__(cls, *args, **kwargs):
         raise NotImplementedError("ModuleName is only meant for typing.")
 
@@ -232,6 +234,8 @@ def handle_code_check(message: str, code_check: str):
 
 
 class Packager:
+    """Prepare and build an EDS NLP pipeline distribution"""
+
     def __init__(
         self,
         *,
@@ -243,39 +247,184 @@ class Packager:
         build_dir: Optional[Path] = None,
         dist_dir: Path,
         artifacts_name: ModuleName,
+        metadata: Optional[Dict[str, Any]] = {},
         exclude: AsList[str],
         readme_replacements: Dict[str, str] = {},
-        file_paths: Sequence[Path],
-        code: Literal["embed", "dependency", "none"],
+        code: Literal["embed", "dependency", "none"] = "embed",
         code_dependency: Optional[str] = None,
         code_check: Literal["off", "warn", "error"] = "warn",
         publish_index: Optional[str] = None,
-        code_metadata: Optional[Dict[str, Any]] = None,
     ):
-        self.name = name
+        try:
+            version = version or pyproject["project"]["version"]
+        except (KeyError, TypeError):
+            version = "0.1.0"
+        name = name or pyproject["project"]["name"]
+        code_project_name = (
+            pyproject["project"]["name"] if pyproject is not None else None
+        )
+        code_project_version = (
+            pyproject["project"].get("version") if pyproject is not None else None
+        )
+        if (
+            code != "embed"
+            and code_project_name is not None
+            and canonicalize_name(name) == canonicalize_name(code_project_name)
+        ):
+            raise ValueError(
+                "The model package name must differ from the project code package "
+                "name when code is not embedded."
+            )
+        main_package = (
+            snake_case(pyproject["project"]["name"].lower())
+            if pyproject is not None
+            else None
+        )
+        model_package = snake_case(name.lower())
+
+        root_dir = root_dir.resolve()
+        dist_dir = dist_dir if Path(dist_dir).is_absolute() else root_dir / dist_dir
+        build_dir = Path(tempfile.mkdtemp()) if build_dir is None else build_dir
+
+        new_pyproject: confit.Config = confit.Config()
+        if pyproject is not None:
+            new_pyproject["project"] = dict(pyproject["project"])
+            # Dependencies, scripts, entry points and extras belong to the code package
+            # when it is not embedded, the model package only depends on that package
+            if code != "embed":
+                for key in (
+                    "dependencies",
+                    "scripts",
+                    "gui-scripts",
+                    "entry-points",
+                    "optional-dependencies",
+                ):
+                    new_pyproject["project"].pop(key, None)
+        new_pyproject = new_pyproject.merge(
+            {
+                "build-system": {
+                    "requires": ["uv_build>=0.9,<0.10"],
+                    "build-backend": "uv_build",
+                },
+                "project": {
+                    "name": model_package,
+                    "version": version,
+                    "requires-python": ">=3.10",
+                },
+            }
+        )
+
+        packages = {main_package, model_package}
+        if code != "embed":
+            packages = {model_package}
+        else:
+            try:
+                find = dict(
+                    pyproject.get("tool", {})
+                    .get("setuptools", {})
+                    .get("packages", {})
+                    .get("find", {})
+                )
+            except Exception:
+                find = {}
+            where = find.pop("where", ["."])
+            where = [where] if not isinstance(where, list) else where
+            for w in where:
+                packages.update(setuptools.find_packages(root_dir / w, **find))
+        packages = sorted({p.split(".", 1)[0] for p in packages if p})
+        file_paths = []
+        if code == "embed":
+            for package in packages:
+                for path in (root_dir / package).rglob("*"):
+                    if (
+                        "__pycache__" in path.parts
+                        or ".ipynb_checkpoints" in path.parts
+                        or path.is_dir()
+                    ):
+                        continue
+                    file_paths.append(path)
+
+        new_pyproject["tool"] = {
+            "uv": {
+                "build-backend": {
+                    "module-name": packages,
+                    "module-root": "",
+                    "source-exclude": [
+                        "**/__pycache__/**",
+                        "**/*.pyc",
+                        "**/*.pyo",
+                        "**/.ipynb_checkpoints/**",
+                    ],
+                },
+            },
+        }
+
+        if "authors" in metadata:
+            metadata["authors"] = parse_authors(metadata["authors"])
+        metadata["name"] = model_package
+        metadata["version"] = version
+        new_pyproject = new_pyproject.merge({"project": metadata})
+
+        code_metadata = {}
+        if code == "dependency":
+            if code_dependency is None:
+                if code_project_name is None:
+                    raise ValueError(
+                        "Could not infer a code dependency from pyproject.toml."
+                    )
+                if code_project_version is None:  # pragma: no cover
+                    try:
+                        import importlib.metadata as importlib_metadata
+
+                        code_project_version = importlib_metadata.version(
+                            code_project_name
+                        )
+                    except Exception as e:
+                        raise ValueError(
+                            "Could not infer a code dependency version from "
+                            "pyproject.toml or installed package metadata."
+                        ) from e
+                code_dependency = build_minor_range_dependency(
+                    code_project_name,
+                    code_project_version,
+                )
+            dependencies = list(new_pyproject["project"].get("dependencies", []))
+            dep_req = Requirement(code_dependency)
+            dependencies = [
+                dep
+                for dep in dependencies
+                if canonicalize_name(Requirement(dep).name)
+                != canonicalize_name(dep_req.name)
+            ]
+            dependencies.append(code_dependency)
+            new_pyproject["project"]["dependencies"] = dependencies
+            code_metadata = {
+                "mode": "dependency",
+                "dependency": code_dependency,
+                "project": code_project_name,
+                "version": code_project_version,
+            }
+
+        self.name = model_package
         self.version = version
-        assert name == pyproject["project"]["name"]
-        assert version == pyproject["project"]["version"]
-        self.root_dir = root_dir.resolve()
+        self.root_dir = root_dir
         self.pipeline = pipeline
         self.artifacts_name = artifacts_name
-        self.dist_dir = (
-            dist_dir if Path(dist_dir).is_absolute() else self.root_dir / dist_dir
-        )
+        self.dist_dir = dist_dir
         self.build_dir = build_dir
         self.readme_replacements = readme_replacements
         self.exclude = exclude
         self.file_paths = file_paths
-        self.pyproject = pyproject
+        self.pyproject = new_pyproject
         self.code = code
         self.code_dependency = code_dependency
         self.code_check = code_check
         self.publish_index = publish_index
-        self.code_metadata = code_metadata or {}
+        self.code_metadata = code_metadata
 
         logger.info(f"root_dir: {root_dir}")
         logger.info(f"artifacts_name: {artifacts_name}")
-        logger.info(f"name: {name}")
+        logger.info(f"name: {model_package}")
 
     def build(
         self,
@@ -369,200 +518,6 @@ class Packager:
                 directory.rmdir()
 
 
-class SetuptoolsPackager(Packager):
-    def __init__(
-        self,
-        *,
-        name: ModuleName,
-        pyproject: Optional[Dict[str, Any]],
-        pipeline: Union[Path, "edsnlp.Pipeline"],
-        version: Optional[str],
-        root_dir: Path = ".",
-        build_dir: Optional[Path] = None,
-        dist_dir: Path,
-        artifacts_name: ModuleName,
-        metadata: Optional[Dict[str, Any]] = {},
-        exclude: AsList[str],
-        readme_replacements: Dict[str, str] = {},
-        code: Literal["embed", "dependency", "none"] = "embed",
-        code_dependency: Optional[str] = None,
-        code_check: Literal["off", "warn", "error"] = "warn",
-        publish_index: Optional[str] = None,
-    ):
-        try:
-            version = version or pyproject["project"]["version"]
-        except (KeyError, TypeError):
-            version = "0.1.0"
-        name = name or pyproject["project"]["name"]
-        code_project_name = (
-            pyproject["project"]["name"] if pyproject is not None else None
-        )
-        code_project_version = (
-            pyproject["project"].get("version") if pyproject is not None else None
-        )
-        if (
-            code != "embed"
-            and code_project_name is not None
-            and canonicalize_name(name) == canonicalize_name(code_project_name)
-        ):
-            raise ValueError(
-                "The model package name must differ from the project code package "
-                "name when code is not embedded."
-            )
-        if pyproject is not None:
-            main_package = snake_case(pyproject["project"]["name"].lower())
-        else:
-            main_package = None
-        model_package = snake_case(name.lower())
-
-        root_dir = root_dir.resolve()
-        dist_dir = dist_dir if Path(dist_dir).is_absolute() else root_dir / dist_dir
-
-        build_dir = Path(tempfile.mkdtemp()) if build_dir is None else build_dir
-
-        new_pyproject: confit.Config = confit.Config()
-        if pyproject is not None:
-            new_pyproject["project"] = dict(pyproject["project"])
-            # Dependencies, scripts, entry points and extras belong to the code package
-            # when it is not embedded, the model package only depends on that package
-            if code != "embed":
-                for key in (
-                    "dependencies",
-                    "scripts",
-                    "gui-scripts",
-                    "entry-points",
-                    "optional-dependencies",
-                ):
-                    new_pyproject["project"].pop(key, None)
-        new_pyproject = new_pyproject.merge(
-            {
-                "build-system": {
-                    "requires": ["uv_build>=0.9,<0.10"],
-                    "build-backend": "uv_build",
-                },
-                "project": {
-                    "name": model_package,
-                    "version": version,
-                    "requires-python": ">=3.10",
-                },
-            }
-        )
-
-        packages = {main_package, model_package}
-        if code != "embed":
-            packages = {model_package}
-        else:
-            try:
-                find = dict(
-                    pyproject.get("tool", {})
-                    .get("setuptools", {})
-                    .get("packages", {})
-                    .get("find", {})
-                )
-            except Exception:
-                find = {}
-            where = find.pop("where", ["."])
-            where = [where] if not isinstance(where, list) else where
-            for w in where:
-                # TODO Should we handle namespaces ?
-                # if find.pop("namespace", None) is not None:
-                #     packages.extend(setuptools.find_namespace_packages(**find))
-                packages.update(setuptools.find_packages(root_dir / w, **find))
-        packages = sorted({p.split(".", 1)[0] for p in packages if p})
-        file_paths = []
-        if code == "embed":
-            for package in packages:
-                for path in (root_dir / package).rglob("*"):
-                    if (
-                        "__pycache__" in path.parts
-                        or ".ipynb_checkpoints" in path.parts
-                        or path.is_dir()
-                    ):
-                        continue
-                    file_paths.append(path)
-
-        new_pyproject["tool"] = {
-            "uv": {
-                "build-backend": {
-                    "module-name": packages,
-                    "module-root": "",
-                    "source-exclude": [
-                        "**/__pycache__/**",
-                        "**/*.pyc",
-                        "**/*.pyo",
-                        "**/.ipynb_checkpoints/**",
-                    ],
-                },
-            },
-        }
-
-        if "authors" in metadata:
-            metadata["authors"] = parse_authors(metadata["authors"])
-        metadata["name"] = model_package
-        metadata["version"] = version
-
-        code_metadata = {}
-        if code == "dependency":
-            if code_dependency is None:
-                if code_project_name is None:
-                    raise ValueError(
-                        "Could not infer a code dependency from pyproject.toml."
-                    )
-                if code_project_version is None:  # pragma: no cover
-                    try:
-                        import importlib.metadata as importlib_metadata
-
-                        code_project_version = importlib_metadata.version(
-                            code_project_name
-                        )
-                    except Exception as e:
-                        raise ValueError(
-                            "Could not infer a code dependency version from "
-                            "pyproject.toml or installed package metadata."
-                        ) from e
-                code_dependency = build_minor_range_dependency(
-                    code_project_name,
-                    code_project_version,
-                )
-            dependencies = list(new_pyproject["project"].get("dependencies", []))
-            dep_req = Requirement(code_dependency)
-            dependencies = [
-                dep
-                for dep in dependencies
-                if canonicalize_name(Requirement(dep).name)
-                != canonicalize_name(dep_req.name)
-            ]
-            dependencies.append(code_dependency)
-            new_pyproject["project"]["dependencies"] = dependencies
-            code_metadata = {
-                "mode": "dependency",
-                "dependency": code_dependency,
-                "project": code_project_name,
-                "version": code_project_version,
-            }
-
-        new_pyproject = new_pyproject.merge({"project": metadata})
-
-        super().__init__(
-            name=model_package,
-            pyproject=new_pyproject,
-            pipeline=pipeline,
-            version=version,
-            root_dir=root_dir,
-            build_dir=build_dir,
-            dist_dir=dist_dir,
-            artifacts_name=artifacts_name,
-            exclude=exclude,
-            readme_replacements=readme_replacements,
-            file_paths=file_paths,
-            code=code,
-            code_dependency=code_dependency,
-            code_check=code_check,
-            publish_index=publish_index,
-            code_metadata=code_metadata,
-        )
-
-
 @app.command(name="package")
 def package(
     pipeline: Union[Path, "edsnlp.Pipeline"],
@@ -573,7 +528,6 @@ def package(
     dist_dir: Path = Path("dist"),
     artifacts_name: ModuleName = "artifacts",
     check_dependencies: bool = False,
-    project_type: Optional[Literal["setuptools"]] = None,
     version: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = {},
     distributions: Optional[AsList[Literal["wheel", "sdist"]]] = ["wheel"],
@@ -587,6 +541,50 @@ def package(
     code_check: Literal["off", "warn", "error"] = "warn",
     publish_index: Optional[str] = None,
 ):
+    """
+    Build a distributable Python package containing an EDS NLP pipeline
+
+    Parameters
+    ----------
+    pipeline: Union[Path, edsnlp.Pipeline]
+        Pipeline to package or path to a saved pipeline
+    name: Optional[ModuleName]
+        Distribution name, inferred from `pyproject.toml` when omitted
+    root_dir: Path
+        Project root containing `pyproject.toml` and optional project code
+    build_dir: Optional[Path]
+        Directory used to stage package contents, a temporary directory when omitted
+    dist_dir: Path
+        Directory where built distributions are written
+    artifacts_name: ModuleName
+        Name used for the saved pipeline artifacts directory
+    check_dependencies: bool
+        Deprecated dependency check option
+    version: Optional[str]
+        Distribution version, inferred from project metadata when omitted
+    metadata: Optional[Dict[str, Any]]
+        Project metadata overrides for the generated distribution
+    distributions: Optional[AsList[Literal["wheel", "sdist"]]]
+        Distribution formats to build
+    config_settings: Optional[Mapping[str, Union[str, Sequence[str]]]]
+        Settings forwarded to the build backend
+    isolation: bool
+        Whether to build in an isolated environment
+    skip_build_dependency_check: bool
+        Whether to skip validation of build dependencies
+    exclude: Optional[AsList[str]]
+        File patterns excluded from the generated distribution
+    readme_replacements: Dict[str, str]
+        Text replacements applied to the packaged readme
+    code: Literal["embed", "dependency", "none"]
+        How project code is made available to the packaged pipeline
+    code_dependency: Optional[str]
+        Project code requirement used by dependency mode
+    code_check: Literal["off", "warn", "error"]
+        Policy for registry and local code consistency checks
+    publish_index: Optional[str]
+        Named uv index used to validate the project code dependency
+    """
     exclude = exclude or ["artifacts/vocab/*"]
     pyproject_path = root_dir / "pyproject.toml"
 
@@ -611,19 +609,7 @@ def package(
     if pyproject_path.exists():
         pyproject = toml.loads((root_dir / "pyproject.toml").read_text())
 
-    try:
-        if project_type is None:
-            project_type = "setuptools"
-        packager_cls = {
-            "standard": SetuptoolsPackager,
-            "setuptools": SetuptoolsPackager,
-        }[project_type]
-    except Exception:  # pragma: no cover
-        raise ValueError(
-            f"Could not process project type {project_type!r} only PEP 621 "
-            f"pyproject.toml formats are supported."
-        )
-    packager = packager_cls(
+    packager = Packager(
         pyproject=pyproject,
         pipeline=pipeline,
         name=name,

@@ -183,6 +183,8 @@ class TorchComponent(
     """
 
     call_super_init = True
+    # Saved weights replace initialization weights so retain the construction origin
+    __confit_serialization_origin__ = "first"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

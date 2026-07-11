@@ -23,6 +23,7 @@
 - `eds.ner_overlap` recall no longer changes from one run to the next, since a gold entity that overlaps a prediction of its label and a prediction of another label as much now always counts as found (the order of a set used to decide)
 - `eds.ner_crf` now computes its `joint` and `marginal` losses on windows of `window` words, like the decoding, and no longer along the whole training sequence. On sequences of several hundred words, the loss along the whole sequence went back up during training when the embedding was an `eds.text_cnn`, so models had to be trained on short pieces
 - `eds.transformer` with `max_tokens_per_device="auto"` now sizes its forward passes from the GPU memory that its process can still allocate. Before, it counted on the memory of the whole GPU, so on a GPU shared with other processes or under a memory limit (e.g. with MPS), it started with forward passes that could not fit and only shrank them after an out of memory error
+- Saving a pipeline whose component was built with `load_pipe` (e.g. when fine-tuning a pretrained edsnlp model) now writes the factory config of the component, ie its architecture, instead of the `load_pipe` call, so the saved model loads without the pretrained model
 
 ## v0.24.0 (2026-11-13)
 

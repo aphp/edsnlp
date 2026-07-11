@@ -126,6 +126,9 @@ def test_load_pipe_success(tmp_path, ml_nlp):
     assert embedding.__class__ is ml_nlp.get_pipe("transformer").__class__
     assert embedding.window == 128
     assert embedding.stride == 96
+    embedding_config = Config.serialize(embedding)
+    assert embedding_config["@factory"] == "eds.transformer"
+    assert "@core" not in embedding_config
 
 
 config_str = """\

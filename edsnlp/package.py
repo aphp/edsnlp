@@ -306,7 +306,7 @@ class Packager:
 
         shutil.rmtree(package_dir, ignore_errors=True)
         os.makedirs(package_dir, exist_ok=True)
-        build_artifacts_dir = self.build_dir / self.artifacts_name
+        build_artifacts_dir = package_dir / self.artifacts_name
         for file_path in self.file_paths:
             dest_path = self.build_dir / Path(file_path).relative_to(self.root_dir)
             if isinstance(self.pipeline, Path) and self.pipeline in file_path.parents:
@@ -340,9 +340,6 @@ class Packager:
             meta.setdefault("packaging", {})["code"] = self.code_metadata
             meta_path.write_text(json.dumps(meta, indent=2))
 
-        # After building wheel, artifacts will be placed inside the
-        # package dir, not next to it as in source distribution so
-        # we let the load script test both locations
         with open(package_dir / "__init__.py", mode="a") as f:
             f.write(
                 INIT_PY.format(
@@ -361,6 +358,15 @@ class Packager:
                 else:
                     file.unlink()
                     logger.info(f"SKIP {rel}")
+        # Remove empty excluded directories that wheel backends may preserve
+        # (hatchling did not keep them but uv_build does)
+        for directory in sorted(
+            (path for path in self.build_dir.rglob("*") if path.is_dir()),
+            key=lambda path: len(path.parts),
+            reverse=True,
+        ):
+            if not any(directory.iterdir()):
+                directory.rmdir()
 
 
 class SetuptoolsPackager(Packager):
@@ -431,15 +437,8 @@ class SetuptoolsPackager(Packager):
         new_pyproject = new_pyproject.merge(
             {
                 "build-system": {
-                    "requires": ["hatchling"],
-                    "build-backend": "hatchling.build",
-                },
-                "tool": {
-                    "hatch": {
-                        "build": {},
-                        # in case the user provides a git dependency for example
-                        "metadata": {"allow-direct-references": True},
-                    },
+                    "requires": ["uv_build>=0.9,<0.10"],
+                    "build-backend": "uv_build",
                 },
                 "project": {
                     "name": model_package,
@@ -468,8 +467,8 @@ class SetuptoolsPackager(Packager):
                 # TODO Should we handle namespaces ?
                 # if find.pop("namespace", None) is not None:
                 #     packages.extend(setuptools.find_namespace_packages(**find))
-                packages.update(setuptools.find_packages(w, **find))
-        packages = sorted([p for p in packages if p])
+                packages.update(setuptools.find_packages(root_dir / w, **find))
+        packages = sorted({p.split(".", 1)[0] for p in packages if p})
         file_paths = []
         if code == "embed":
             for package in packages:
@@ -482,15 +481,17 @@ class SetuptoolsPackager(Packager):
                         continue
                     file_paths.append(path)
 
-        new_pyproject["tool"]["hatch"]["build"] = {
-            "packages": [*packages, artifacts_name],
-            "exclude": ["__pycache__/", "*.pyc", "*.pyo", ".ipynb_checkpoints"],
-            "artifacts": [artifacts_name],
-            "targets": {
-                "wheel": {
-                    "sources": {
-                        f"{artifacts_name}": f"{model_package}/{artifacts_name}"
-                    },
+        new_pyproject["tool"] = {
+            "uv": {
+                "build-backend": {
+                    "module-name": packages,
+                    "module-root": "",
+                    "source-exclude": [
+                        "**/__pycache__/**",
+                        "**/*.pyc",
+                        "**/*.pyo",
+                        "**/.ipynb_checkpoints/**",
+                    ],
                 },
             },
         }

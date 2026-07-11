@@ -99,7 +99,7 @@ dependencies = [
         tmp_path / "dist" / f"{module_name}-0.1.0-py3-none-any.whl"
     ) as zf:
         # check files
-        assert set(zf.namelist()) == {
+        assert {name for name in zf.namelist() if not name.endswith("/")} == {
             f"{module_name}-0.1.0.dist-info/METADATA",
             f"{module_name}-0.1.0.dist-info/RECORD",
             f"{module_name}-0.1.0.dist-info/WHEEL",
@@ -115,13 +115,13 @@ dependencies = [
 
     with tarfile.open(tmp_path / "dist" / f"{module_name}-0.1.0.tar.gz") as tf:
         # check files
-        assert set(tf.getnames()) == {
+        assert {member.name for member in tf.getmembers() if member.isfile()} == {
             f"{module_name}-0.1.0/PKG-INFO",
             f"{module_name}-0.1.0/README.md",
-            f"{module_name}-0.1.0/artifacts/config.cfg",
-            f"{module_name}-0.1.0/artifacts/meta.json",
-            f"{module_name}-0.1.0/artifacts/tokenizer",
             f"{module_name}-0.1.0/{module_name}/__init__.py",
+            f"{module_name}-0.1.0/{module_name}/artifacts/config.cfg",
+            f"{module_name}-0.1.0/{module_name}/artifacts/meta.json",
+            f"{module_name}-0.1.0/{module_name}/artifacts/tokenizer",
             f"{module_name}-0.1.0/pyproject.toml",
             f"{module_name}-0.1.0/test_model/__init__.py",
         }
@@ -178,7 +178,7 @@ __version__ = '0.1.0'
 def load(
     overrides: Optional[Dict[str, Any]] = None,
 ) -> edsnlp.Pipeline:
-    path_outside = Path(__file__).parent / "../artifacts"
+    path_outside = Path(__file__).parent / "artifacts"
     path_inside = Path(__file__).parent / "artifacts"
     path = path_inside if path_inside.exists() else path_outside
     model = edsnlp.load(path, overrides=overrides)
@@ -287,10 +287,11 @@ include = ["project_code*"]
         names = set(zf.namelist())
         assert "project_code/__init__.py" not in names
         assert "project_code/pipes.py" not in names
+        assert "project_code_model/artifacts/vocab/" not in names
         assert "project_code_model/artifacts/config.cfg" in names
         assert "project_code_model-2026.7.4.dist-info/entry_points.txt" not in names
         metadata = zf.read("project_code_model-2026.7.4.dist-info/METADATA").decode()
-        assert "Requires-Dist: project-code<1.5,>=1.4" in metadata
+        assert "Requires-Dist: project-code>=1.4,<1.5" in metadata
         assert "Requires-Dist: regex" not in metadata
         meta = zf.read("project_code_model/artifacts/meta.json").decode()
         assert '"dependency": "project-code>=1.4,<1.5"' in meta

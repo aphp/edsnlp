@@ -8,6 +8,7 @@
 - `edsnlp.package(code="dependency")` accepts a `code_dependency` other than the packaged project, e.g. to package from a private training repository a model whose components come from the published `eds-pseudo`: the model wheel then requires `eds-pseudo>=1,<2` instead of the private repository, and `code_check` no longer compares the files of the private repository with the `eds-pseudo` wheel
 - By default in multiprocessing backend, we now exchange batch data through `/dev/shm` or `/tmp` which is way faster, if they are tmpfs and have at least 1Gb free. Otherwise we use standard mp pipes as fallback.
 - `eds.ner_crf` and `eds.extractive_qa` now return their `tags` as `int8` instead of `int64`, which is 8x lighter to send between GPU and CPU workers
+- `eds.text_cnn` now runs its convolutions, projection and residual on the flat words of the batch instead of tensors padded to the longest context, which takes less GPU memory when a batch mixes short and long docs. Its embeddings are now flat words, so call `.refold("context", "word")` on them to get the padded tensor back
 
 ### Fixed
 

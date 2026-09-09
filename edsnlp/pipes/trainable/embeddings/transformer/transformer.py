@@ -28,6 +28,7 @@ SEQUENCE_LENGTH_WARNING_KEY = "sequence-length-is-longer-than-the-specified-maxi
 TransformerBatchInput = TypedDict(
     "TransformerBatchInput",
     {
+        "out_structure": ft.FoldedTensorLayout,
         "input_ids": ft.FoldedTensor,
         "word_indices": torch.Tensor,
         "word_offsets": ft.FoldedTensor,
@@ -36,6 +37,8 @@ TransformerBatchInput = TypedDict(
     },
 )
 """
+out_structure: FoldedTensorLayout
+    Samples, contexts and words of the output embeddings
 input_ids: FoldedTensor
     Tokenized input (prompt + text) to embed
 word_indices: torch.LongTensor
@@ -458,19 +461,24 @@ class Transformer(WordEmbeddingComponent[TransformerBatchInput]):
                     word_offset += 1
                 all_word_wp_offset += word_wp_offset
 
+        word_offsets = ft.as_folded_tensor(
+            word_offsets,
+            data_dims=("word",),
+            full_names=("sample", "context", "word"),
+            dtype=torch.long,
+        )
         return {
+            # Samples, contexts and words of the embeddings that `forward` returns, so
+            # that a component built on this one (e.g. `eds.text_cnn`) can prepare
+            # its indices in its own `collate`
+            "out_structure": word_offsets.lengths,
             "input_ids": ft.as_folded_tensor(
                 input_ids,
                 data_dims=("context", "subword"),
                 full_names=("context", "subword"),
                 dtype=torch.long,
             ),
-            "word_offsets": ft.as_folded_tensor(
-                word_offsets,
-                data_dims=("word",),
-                full_names=("sample", "context", "word"),
-                dtype=torch.long,
-            ),
+            "word_offsets": word_offsets,
             "word_indices": torch.as_tensor(word_indices, dtype=torch.long),
             "empty_word_indices": torch.as_tensor(empty_word_indices, dtype=torch.long),
             "window_contexts": torch.as_tensor(window_contexts, dtype=torch.long),

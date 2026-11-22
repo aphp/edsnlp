@@ -843,7 +843,11 @@ def train(
                 disable=not is_main_process,
                 smoothing=0.3,
             ):
-                if save_model and is_main_process and (step % checkpoint_interval) == 0:
+                if (
+                    save_model
+                    and is_main_process
+                    and ((step % checkpoint_interval) == 0 or step == max_steps)
+                ):
                     nlp.to_disk(output_model_dir)
                 if step > 0 and (
                     (step % validation_interval) == 0 or step == max_steps

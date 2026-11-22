@@ -12,6 +12,7 @@
 - `doc._.note_datetime` now keeps the time and timezone of a `pandas.Timestamp` (for instance a `note_datetime` column read with `edsnlp.data.from_pandas`), which used to be cut to midnight
 - `edsnlp.train` now reads training and validation data with the tokenizer of the trained pipeline, instead of the default `eds` tokenizer of the converters, while `map_pipeline` on a pipeline whose components are all disabled no longer batches the stream
 - Training data without `pipe_names` is now used to post-init every trained component (e.g. to infer the NER labels), since only data that named a component explicitly was used before
+- `edsnlp.train` now saves the model at the end of each phase, so the final model is kept even when `max_steps` is not a multiple of `checkpoint_interval`
 
 ## v0.24.0 (2026-11-13)
 

@@ -725,7 +725,7 @@ def train(
                     [
                         data
                         for td, data in post_init_data
-                        if name in set(td.pipe_names or {})
+                        if td.pipe_names is None or name in td.pipe_names
                     ]
                 ),
                 exclude=post_init_pipes,

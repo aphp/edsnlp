@@ -386,7 +386,8 @@ class TrainingData:
                 "The 'device' argument of TrainingData is deprecated and ignored, "
                 "batches are collated on CPU and moved by the training loop."
             )
-        data = self.data.loop()
+        with nlp.select_pipes(enable=[]):
+            data = self.data.map_pipeline(nlp).loop()
         if self.shuffle:
             data = data.shuffle(self.shuffle)
 
@@ -705,19 +706,26 @@ def train(
         raise ValueError(f"Unknown arguments: {', '.join(kwargs)}")
 
     # Prepare validation docs
-    val_docs = list(chain.from_iterable(val_data))
+    with nlp.select_pipes(enable=[]):
+        val_docs = list(
+            chain.from_iterable(data.map_pipeline(nlp) for data in val_data)
+        )
 
     # Initialize pipeline with training documents
     nlp.to(device)
     post_init_pipes = set()
+    with nlp.select_pipes(enable=[]):
+        post_init_data = [
+            (td, td.data.map_pipeline(nlp)) for td in train_data if td.post_init
+        ]
     for name in trainable_pipe_names:
         (
             nlp.get_pipe(name).post_init(
                 chain_zip(
                     [
-                        td.data
-                        for td in train_data
-                        if td.post_init and name in set(td.pipe_names or {})
+                        data
+                        for td, data in post_init_data
+                        if name in set(td.pipe_names or {})
                     ]
                 ),
                 exclude=post_init_pipes,

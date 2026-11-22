@@ -824,7 +824,8 @@ class Stream(metaclass=MetaStream):
                 op.context["tokenizer"] = tokenizer
             new_ops.append(op)
         has_batches = batch_by is not None or any(
-            hasattr(p, "batch_process") for n, p in model.pipeline
+            name not in model._disabled and hasattr(pipe, "batch_process")
+            for name, pipe in model.pipeline
         )
         new_ops.append(MapOp(model._ensure_doc, {}))
         if has_batches:

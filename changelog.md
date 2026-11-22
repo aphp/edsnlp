@@ -11,6 +11,7 @@
 - The `norm()` of an `eds.dates` absolute date now keeps a zero hour or minute: `12/03/2020 à 0h30` gives `2020-03-12 00h30m` instead of `2020-03-1230m`, and `12:00:30` gives `12h00m30s` instead of `12h30s`
 - `doc._.note_datetime` now keeps the time and timezone of a `pandas.Timestamp` (for instance a `note_datetime` column read with `edsnlp.data.from_pandas`), which used to be cut to midnight
 - `edsnlp.train` now reads training and validation data with the tokenizer of the trained pipeline, instead of the default `eds` tokenizer of the converters, while `map_pipeline` on a pipeline whose components are all disabled no longer batches the stream
+- Training data without `pipe_names` is now used to post-init every trained component (e.g. to infer the NER labels), since only data that named a component explicitly was used before
 
 ## v0.24.0 (2026-11-13)
 

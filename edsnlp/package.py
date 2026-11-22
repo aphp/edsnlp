@@ -21,6 +21,7 @@ from confit import Cli
 from loguru import logger
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name, parse_wheel_filename
+from packaging.version import Version
 from typing_extensions import Literal
 
 import edsnlp
@@ -418,6 +419,7 @@ class Packager:
         self.pyproject = new_pyproject
         self.code = code
         self.code_dependency = code_dependency
+        self.code_project_name = code_project_name
         self.code_check = code_check
         self.publish_index = publish_index
         self.code_metadata = code_metadata
@@ -669,7 +671,9 @@ def package(
                     f"uv index {selected_index!r}.",
                     code_check,
                 )
-            else:
+            elif packager.code_project_name is not None and canonicalize_name(
+                req.name
+            ) == canonicalize_name(packager.code_project_name):
                 differences = compare_registry_wheel_with_local_code(
                     registry_wheel_url,
                     root_dir,
@@ -682,21 +686,28 @@ def package(
                         + "\n".join(f"- {diff}" for diff in differences[:10]),
                         code_check,
                     )
-        elif code_check != "off":  # pragma: no cover
-            warnings.warn(
-                f"No publish index was selected for {packager.code_dependency!r}, "
-                "registry installability and code contents were not verified.",
-                UserWarning,
-            )
+        installed_version = None
         try:  # pragma: no cover
             import importlib.metadata as importlib_metadata
 
             dist = importlib_metadata.distribution(req.name)
+            installed_version = dist.version
             direct_url = dist.read_text("direct_url.json")
             direct_url = json.loads(direct_url) if direct_url else {}
             is_editable = direct_url.get("dir_info", {}).get("editable", False)
         except Exception:  # pragma: no cover
             is_editable = False
+        if selected_index_url is None and code_check != "off":  # pragma: no cover
+            if (
+                installed_version is None
+                or Version(installed_version) not in req.specifier
+                or is_editable
+            ):
+                handle_code_check(
+                    f"No publish index was selected for {packager.code_dependency!r} "
+                    "and no matching noneditable installation was found.",
+                    code_check,
+                )
         if is_editable and code_check != "off":  # pragma: no cover
             message = (
                 f"Code dependency {req.name!r} is installed in editable mode, the "

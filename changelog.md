@@ -5,6 +5,7 @@
 ### Changed
 
 - `edsnlp.package` now uses `uv_build` as a build backend instead of hatchling, speeding up model packaging by a factor up to 2 for large models
+- `edsnlp.package(code="dependency")` accepts a `code_dependency` other than the packaged project, e.g. to package from a private training repository a model whose components come from the published `eds-pseudo`: the model wheel then requires `eds-pseudo>=1,<2` instead of the private repository, and `code_check` no longer compares the files of the private repository with the `eds-pseudo` wheel
 
 ### Fixed
 

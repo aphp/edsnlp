@@ -338,6 +338,95 @@ include = ["project_code*"]
         )
 
 
+def test_package_dependency_mode_with_foreign_code_dependency(tmp_path):
+    (tmp_path / "architecture_code").mkdir()
+    (tmp_path / "architecture_code" / "__init__.py").write_text("")
+    architecture_dir = tmp_path / "architecture"
+    architecture_dir.mkdir()
+    (architecture_dir / "pyproject.toml").write_text(
+        """\
+[build-system]
+requires = ["setuptools>=42", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "architecture-code"
+version = "1.0.0"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+where = [".."]
+include = ["architecture_code*"]
+"""
+    )
+    subprocess.check_call(
+        [
+            sys.executable,
+            "-m",
+            "build",
+            "--wheel",
+            "--no-isolation",
+            "--outdir",
+            str(tmp_path / "dist"),
+        ],
+        cwd=architecture_dir,
+    )
+    architecture_wheel = next((tmp_path / "dist").glob("architecture_code-1.0.0-*.whl"))
+    simple_package = tmp_path / "simple" / "architecture-code"
+    simple_package.mkdir(parents=True)
+    (simple_package / "index.html").write_text(
+        f'<a href="../../dist/{architecture_wheel.name}">{architecture_wheel.name}</a>'
+    )
+
+    (tmp_path / "private_training").mkdir()
+    (tmp_path / "private_training" / "__init__.py").write_text("PRIVATE = True\n")
+    (tmp_path / "pyproject.toml").write_text(
+        f"""\
+[build-system]
+requires = ["setuptools>=42", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "private-training"
+version = "1.0.0"
+requires-python = ">=3.10"
+
+[[tool.uv.index]]
+name = "local"
+url = "{(tmp_path / "simple").as_uri()}"
+publish-url = "{(tmp_path / "upload").as_uri()}"
+explicit = true
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["private_training*"]
+"""
+    )
+    nlp = edsnlp.blank("eds")
+    nlp.to_disk(tmp_path / "model", exclude=set())
+
+    package(
+        name="private-model",
+        pipeline=tmp_path / "model",
+        root_dir=tmp_path,
+        version="1.0.0",
+        distributions=["wheel"],
+        code="dependency",
+        code_dependency="architecture-code>=1,<2",
+        code_check="error",
+        publish_index="local",
+    )
+
+    model_wheel = tmp_path / "dist" / "private_model-1.0.0-py3-none-any.whl"
+    with zipfile.ZipFile(model_wheel) as zf:
+        names = set(zf.namelist())
+        assert "private_training/__init__.py" not in names
+        metadata = zf.read("private_model-1.0.0.dist-info/METADATA").decode()
+        assert "Requires-Dist: architecture-code>=1,<2" in metadata
+        meta = zf.read("private_model/artifacts/meta.json").decode()
+        assert '"dependency": "architecture-code>=1,<2"' in meta
+
+
 def test_package_none_mode_excludes_project_code(nlp, tmp_path):
     if not isinstance(nlp, edsnlp.Pipeline):
         pytest.skip("Only running for edsnlp.Pipeline")

@@ -62,6 +62,7 @@ dev = [
     "scikit-learn",
     # Packaging
     "poetry",
+    "wheel",
     # Docs
     "mkdocs-eds@git+https://github.com/aphp/mkdocs-eds.git@main#egg=mkdocs-eds",
     "mike",

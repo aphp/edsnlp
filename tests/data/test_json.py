@@ -6,6 +6,7 @@ import pytest
 from typing_extensions import Literal
 
 import edsnlp
+from edsnlp.data.converters import FILENAME
 
 
 def assert_doc_read(doc):
@@ -262,6 +263,18 @@ def test_read_to_json(blank_nlp, tmpdir):
     with open(output_dir / "subfolder" / "doc-1.json") as f:
         exported_obj = json.loads(f.read())
     assert_doc_write(exported_obj)
+
+
+def test_write_jsonl_keeps_accents_and_ends_lines(tmpdir):
+    path = Path(tmpdir) / "records.jsonl"
+    records = [{"note_text": "Vu à Créteil"}, {"note_text": "Né le 12/03/1961"}]
+    edsnlp.data.write_json(records, path, lines=True)
+    assert path.read_text(encoding="utf-8") == (
+        '{"note_text": "Vu à Créteil"}\n{"note_text": "Né le 12/03/1961"}\n'
+    )
+    assert list(edsnlp.data.read_json(path)) == [
+        {FILENAME: str(path), **record} for record in records
+    ]
 
 
 @pytest.mark.parametrize("num_cpu_workers", [0, 2])

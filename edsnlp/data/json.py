@@ -192,7 +192,7 @@ class JsonWriter(BaseWriter):
                 file_path = os.path.join(self.path, f"{filename}.json")
                 self.fs.makedirs(os.path.dirname(file_path), exist_ok=True)
                 with self.fs.open(file_path, "w", encoding="utf-8") as f:
-                    json.dump(rec, f)
+                    json.dump(rec, f, ensure_ascii=False)
                 results.append(file_path)
             return results
 
@@ -202,8 +202,8 @@ class JsonWriter(BaseWriter):
                 out = []
                 for record in flatten(items):
                     record.pop(FILENAME, None)
-                    out.append(json.dumps(record))
-                f.write("\n".join(out))
+                    out.append(json.dumps(record, ensure_ascii=False) + "\n")
+                f.write("".join(out))
             return [self.path]
         else:
             items: Iterable[Path]

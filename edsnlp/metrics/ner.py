@@ -155,8 +155,12 @@ def ner_overlap_metric(
             overlaps = [
                 (pred_span, dice(gold_span, pred_span)) for pred_span in pred_spans
             ]
+            # On equal overlaps, we prefer a prediction with the gold label, otherwise
+            # the set order of the predictions would decide whether the gold is found
             matching_pred_span, overlap = max(
-                overlaps, key=lambda x: x[1], default=(None, 0)
+                overlaps,
+                key=lambda x: (x[1], x[0].label == gold_span.label),
+                default=(None, 0),
             )
             if (
                 matching_pred_span is not None

@@ -14,6 +14,7 @@
 - `edsnlp.train` now reads training and validation data with the tokenizer of the trained pipeline, instead of the default `eds` tokenizer of the converters, while `map_pipeline` on a pipeline whose components are all disabled no longer batches the stream
 - Training data without `pipe_names` is now used to post-init every trained component (e.g. to infer the NER labels), since only data that named a component explicitly was used before
 - `edsnlp.train` now saves the model at the end of each phase, so the final model is kept even when `max_steps` is not a multiple of `checkpoint_interval`
+- `edsnlp.data.write_json` now writes non-ASCII characters as they are (`"Créteil"` rather than `"Cr\u00e9teil"`), and ends every line of a JSONL file with a newline, including the last one
 
 ## v0.24.0 (2026-11-13)
 

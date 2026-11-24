@@ -109,6 +109,16 @@ def test_overlap_ner_scorer_full(gold_and_pred):
     }
 
 
+def test_overlap_ner_scorer_tie_prefers_gold_label():
+    # The gold name overlaps both predicted names equally, and the NOM prediction must
+    # find it in every doc, whatever the order of the spans in the sets of the metric
+    conv = MarkupToDocConverter(preset="md")
+    golds = [conv("Dr [Jean Paul](NOM) vient.") for _ in range(20)]
+    preds = [conv("Dr [Jean](PRENOM) [Paul](NOM) vient.") for _ in range(20)]
+    scores = NerOverlapScorer("ents", threshold=0.5)(golds, preds)
+    assert scores["NOM"]["r"] == 1.0
+
+
 def test_span_attributes_scorer():
     if not Span.has_extension("negation"):
         Span.set_extension("negation", default=False)

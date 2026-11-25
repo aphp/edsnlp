@@ -181,8 +181,10 @@ class TrainableNerCrf(TorchComponent[NERBatchOutput, NERBatchInput], BaseNERComp
     mode : Literal["independent", "joint", "marginal"]
         The CRF mode to use : independent, joint or marginal
     window : int
-        The window size to use for the CRF. If 0, will use the whole document, at
-        the cost of a longer computation time. If 1, this is equivalent to assuming
+        The window size to use for the CRF, both to decode and to compute the `joint`
+        and `marginal` losses. If 0, will use the whole document, at the cost of a
+        longer computation time, and of a loss that does not train well on long
+        sequences (several hundred words). If 1, this is equivalent to assuming
         that the tags are independent and will the component be faster, but with
         degraded performance. Empirically, we found that a window size of 10 or 20
         works well.
@@ -474,6 +476,14 @@ class TrainableNerCrf(TorchComponent[NERBatchOutput, NERBatchInput], BaseNERComp
                 dtype=torch.long,
             )
             collated["targets"] = targets
+            if self.window > 1 and self.mode != "independent":
+                # Windows of the CRF losses, without overlap so that each word
+                # counts once
+                collated["window_indices"] = make_windows(
+                    lengths,
+                    self.window,
+                    self.window,
+                )[0]
         else:
             if self.window > 1:
                 win_indices, win_indexer = make_windows(
@@ -498,11 +508,20 @@ class TrainableNerCrf(TorchComponent[NERBatchOutput, NERBatchInput], BaseNERComp
             probs = torch.nn.functional.softmax(scores, dim=-1)
         loss = tags = None
         if "targets" in batch:
+            targets = batch["targets"]
+            if "window_indices" in batch:
+                # Since the CRF loss along a whole sequence of several hundred words
+                # trains badly, we compute it on the windows of the decoding
+                win_indices = batch["window_indices"]
+                mask = win_indices != -1
+                scores = scores.view(-1, num_labels, 5)[win_indices]
+                targets = targets.view(-1, num_labels)[win_indices]
+                targets = targets.masked_fill(~mask.unsqueeze(-1), -1)
             if self.mode == "independent":
                 loss = (
                     torch.nn.functional.cross_entropy(
                         scores.view(-1, 5),
-                        batch["targets"].view(-1),
+                        targets.view(-1),
                         ignore_index=-1,
                         reduction="sum",
                     )
@@ -513,8 +532,7 @@ class TrainableNerCrf(TorchComponent[NERBatchOutput, NERBatchInput], BaseNERComp
                     self.crf(
                         scores,
                         mask,
-                        batch["targets"].unsqueeze(-1)
-                        == torch.arange(5).to(scores.device),
+                        targets.unsqueeze(-1) == torch.arange(5).to(scores.device),
                     ).sum()
                     / batch["stats"]["ner_words"]
                 )
@@ -525,7 +543,7 @@ class TrainableNerCrf(TorchComponent[NERBatchOutput, NERBatchInput], BaseNERComp
                             scores,
                             mask,
                         ).view(-1, 5),
-                        batch["targets"].view(-1),
+                        targets.view(-1),
                         ignore_index=-1,
                         reduction="sum",
                     )

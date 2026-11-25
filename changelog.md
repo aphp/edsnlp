@@ -15,7 +15,8 @@
 - Training data without `pipe_names` is now used to post-init every trained component (e.g. to infer the NER labels), since only data that named a component explicitly was used before
 - `edsnlp.train` now saves the model at the end of each phase, so the final model is kept even when `max_steps` is not a multiple of `checkpoint_interval`
 - `edsnlp.data.write_json` now writes non-ASCII characters as they are (`"Créteil"` rather than `"Cr\u00e9teil"`), and ends every line of a JSONL file with a newline, including the last one
-- `eds.ner_overlap` recall no longer changes between runs: when a gold entity overlaps equally a prediction with its label and one with another label, the prediction with its label now counts, while the order of the spans in a set decided before
+- `eds.ner_overlap` recall no longer changes from one run to the next, since a gold entity that overlaps a prediction of its label and a prediction of another label as much now always counts as found (the order of a set used to decide)
+- `eds.ner_crf` now computes its `joint` and `marginal` losses on windows of `window` words, like the decoding, and no longer along the whole training sequence. On sequences of several hundred words, the loss along the whole sequence went back up during training when the embedding was an `eds.text_cnn`, so models had to be trained on short pieces
 
 ## v0.24.0 (2026-11-13)
 

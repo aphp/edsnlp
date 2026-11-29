@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- The `norm()` of an `eds.dates` absolute date now keeps a zero hour or minute: `12/03/2020 à 0h30` gives `2020-03-12 00h30m` instead of `2020-03-1230m`, and `12:00:30` gives `12h00m30s` instead of `12h30s`
 - `doc._.note_datetime` now keeps the time and timezone of a `pandas.Timestamp` (for instance a `note_datetime` column read with `edsnlp.data.from_pandas`), which used to be cut to midnight
 
 ## v0.24.0 (2026-11-13)

@@ -96,7 +96,7 @@ edsnlp/pipes/misc/consultation_dates/patterns.py                                
 edsnlp/pipes/misc/dates/__init__.py                                                         1      0 100.00%
 edsnlp/pipes/misc/dates/dates.py                                                          153     14  90.85%   250, 252, 254, 358-366, 463-464
 edsnlp/pipes/misc/dates/factory.py                                                          4      0 100.00%
-edsnlp/pipes/misc/dates/models.py                                                         211     11  94.79%   176, 180-185, 194-195, 212, 228
+edsnlp/pipes/misc/dates/models.py                                                         211     10  95.26%   176, 180-185, 194-195, 212
 edsnlp/pipes/misc/dates/patterns/__init__.py                                                5      0 100.00%
 edsnlp/pipes/misc/dates/patterns/absolute.py                                               24      0 100.00%
 edsnlp/pipes/misc/dates/patterns/atomic/__init__.py                                         0      0 100.00%
@@ -460,4 +460,4 @@ edsnlp/utils/stream_sentinels.py                                                
 edsnlp/utils/torch.py                                                                      81      9  88.89%   103, 119, 122-128, 144
 edsnlp/utils/typing.py                                                                     45      1  97.78%   43
 ----------------------------------------------------------------------------------------------------------------------
-TOTAL                                                                                   15232    263  98.27%
+TOTAL                                                                                   15232    262  98.28%

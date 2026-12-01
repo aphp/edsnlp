@@ -5,7 +5,6 @@ import logging
 import sys
 from typing import Any, Union
 
-import astunparse
 from griffe import (
     DocstringSectionParameters,
     Expr,
@@ -59,7 +58,7 @@ class EDSNLPDocstrings(Extension):
                 None,
             )
             try:
-                default_config = eval(astunparse.unparse(config_node), module.__dict__)
+                default_config = eval(ast.unparse(config_node), module.__dict__)
             except Exception:
                 default_config = {}
 

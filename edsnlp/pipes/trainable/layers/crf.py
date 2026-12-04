@@ -378,8 +378,8 @@ class MultiLabelBIOULDecoder(LinearChainCRF):
 
         Parameters
         ----------
-        tags: torch.LongTensor
-            Shape = n_samples x n_tokens x n_labels
+        tags: torch.Tensor
+            Integers of any size, shape = n_samples x n_tokens x n_labels
 
         Returns
         -------

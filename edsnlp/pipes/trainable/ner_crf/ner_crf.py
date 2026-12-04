@@ -564,6 +564,10 @@ class TrainableNerCrf(TorchComponent[NERBatchOutput, NERBatchInput], BaseNERComp
                 ]
                 tags = tags.view(num_contexts, num_words, num_labels)
                 tags = tags.masked_fill(~mask.unsqueeze(-1), 0)
+            # A tag is a number from 0 to 4 and there is one per word and label, so
+            # we return them as int8, since as int64 this tensor is by far the
+            # largest one that a GPU worker sends back to the CPU workers
+            tags = tags.to(torch.int8)
 
             # tags = scores.argmax(-1).masked_fill(~mask.unsqueeze(-1), 0)
         if loss is not None and loss.item() > 100000:

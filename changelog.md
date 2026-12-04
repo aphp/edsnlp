@@ -6,6 +6,7 @@
 
 - `edsnlp.package` now uses `uv_build` as a build backend instead of hatchling, speeding up model packaging by a factor up to 2 for large models
 - `edsnlp.package(code="dependency")` accepts a `code_dependency` other than the packaged project, e.g. to package from a private training repository a model whose components come from the published `eds-pseudo`: the model wheel then requires `eds-pseudo>=1,<2` instead of the private repository, and `code_check` no longer compares the files of the private repository with the `eds-pseudo` wheel
+- By default in multiprocessing backend, we now exchange batch data through `/dev/shm` or `/tmp` which is way faster, if they are tmpfs and have at least 1Gb free. Otherwise we use standard mp pipes as fallback.
 
 ### Fixed
 

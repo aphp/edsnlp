@@ -1,4 +1,8 @@
+import errno
+import logging
+import os
 import random
+import sys
 import time
 from itertools import chain
 from pathlib import Path
@@ -11,12 +15,15 @@ from spacy.tokens import Doc
 
 import edsnlp.data
 import edsnlp.processing
+import edsnlp.processing.multiprocessing as mp_backend
 from edsnlp.core.stream import Stream
 from edsnlp.data.converters import get_current_tokenizer
 from edsnlp.processing.multiprocessing import (
     MultiprocessingStreamExecutor,
     batch_from_bytes,
+    batch_from_shm,
     batch_to_bytes,
+    batch_to_shm,
     get_dispatch_schedule,
 )
 
@@ -101,6 +108,109 @@ def test_tensor_byte_transport_preserves_folded_tensor():
     assert restored.data_dims == tensor.data_dims
     assert restored.full_names == tensor.full_names
     assert torch.equal(restored, tensor)
+
+
+@pytest.mark.skipif(
+    torch is None or sys.platform != "linux",
+    reason="the shared memory transport needs torch and Linux",
+)
+def test_tensor_shm_transport(tmp_path, monkeypatch):
+    ft = pytest.importorskip("foldedtensor")
+    monkeypatch.setattr(mp_backend, "shm_pool", {})
+    monkeypatch.setattr(mp_backend, "shm_seen", {})
+    shm_dir = str(tmp_path)
+    tensors = [
+        torch.arange(12, dtype=torch.float32).reshape(3, 4).to(torch.bfloat16)[:, ::2],
+        torch.empty((0, 3)),
+        torch.tensor(3),
+        torch.tensor([1]).expand(4, 1),
+        ft.as_folded_tensor([[1.0, 2.0], [3.0]]),
+    ]
+    batch = {"tensors": tensors, "nested": [(tensors[0], "text")]}
+    if hasattr(torch.Tensor, "refine_names"):
+        batch["named"] = torch.arange(6).reshape(2, 3).refine_names("row", "column")
+
+    def check_restored(sent):
+        restored = batch_from_shm(sent)
+        assert all(
+            actual.dtype == expected.dtype
+            and actual.shape == expected.shape
+            and torch.equal(actual, expected)
+            for actual, expected in zip(restored["tensors"], tensors)
+        )
+        assert restored["tensors"][-1].lengths == tensors[-1].lengths
+        assert torch.equal(restored["nested"][0][0], tensors[0])
+        assert restored["nested"][0][1] == "text"
+        if "named" in batch:
+            assert restored["named"].names == batch["named"].names
+        return restored
+
+    def no_room(fd, offset, size):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    # Without a folder, or without room left in it, the tensors are sent as bytes
+    assert not isinstance(batch_to_shm(batch, None), mp_backend.ShmBatch)
+    check_restored(batch_to_shm(batch, None))
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "posix_fallocate", no_room)
+        check_restored(batch_to_shm(batch, shm_dir))
+    assert os.listdir(shm_dir) == []
+
+    # Values without tensors are sent as they are
+    error = ValueError("failed")
+    assert batch_from_shm(batch_to_shm(error, shm_dir)) is error
+
+    first = batch_to_shm(batch, shm_dir)
+    restored = check_restored(first)
+    # The tensors of the first batch are still alive, so the next one cannot
+    # overwrite them and goes to a second file
+    second = batch_to_shm(batch, shm_dir)
+    assert second.path != first.path
+    check_restored(second)
+    assert torch.equal(restored["tensors"][0], tensors[0])
+    # Both files are free again once their tensors are dropped
+    del restored
+    assert batch_to_shm(batch, shm_dir).path == first.path
+    assert len(os.listdir(shm_dir)) == 2
+
+
+@pytest.mark.ml
+@pytest.mark.skipif(sys.platform != "linux", reason="there is no tmpfs outside Linux")
+def test_multiprocessing_gpu_workers_shm_or_bytes(
+    frozen_ml_nlp, monkeypatch, caplog, tmp_path
+):
+    texts = ["Exemple", "Ceci est un autre exemple", "Regardez tous ces mots !"] * 20
+    # Any tmpfs is large enough for these batches
+    monkeypatch.setattr(mp_backend, "SHM_MIN_FREE", 0)
+    ents = {}
+    for route in ("files", "pipes"):
+        if route == "pipes":
+            # A folder that is not a mount point, and without enough room
+            monkeypatch.setattr(mp_backend, "SHM_DIRS", (str(tmp_path),))
+            monkeypatch.setattr(mp_backend, "SHM_MIN_FREE", float("inf"))
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            docs = list(
+                frozen_ml_nlp.pipe(texts).set_processing(
+                    batch_size="15 words",
+                    num_gpu_workers=1,
+                    num_cpu_workers=2,
+                    gpu_worker_devices=["cpu"],
+                    worker_assignment="static",
+                    preserve_output_order=True,
+                )
+            )
+        ents[route] = [[(e.start, e.end, e.label_) for e in doc.ents] for doc in docs]
+        logged = caplog.text.split("exchange batches through ")[1].split("\n")[0]
+        if route == "files" and os.path.ismount("/dev/shm"):
+            # The folder of the files is removed once the workers have exited
+            assert logged.startswith("files in ")
+            assert not os.path.exists(logged[9:])
+        else:
+            assert logged == "pipes"
+
+    assert len(ents["files"]) == len(texts)
+    assert ents["files"] == ents["pipes"]
 
 
 def make_gpu_stream():

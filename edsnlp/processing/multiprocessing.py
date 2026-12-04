@@ -4,10 +4,12 @@ import copyreg
 import io
 import logging
 import math
+import mmap
 import multiprocessing
 import multiprocessing.reduction
 import os
 import re
+import shutil
 import sys
 import tempfile
 import threading
@@ -49,6 +51,11 @@ GPU_PREFETCH = 4
 DEFAULT_SHARED_CPU_INPUT_QUEUE_SIZE = 2
 DEFAULT_DEDICATED_CPU_INPUT_QUEUE_SIZE = 64
 CPU_OUTPUT_QUEUE_SIZE = 2
+# Folders where we look for a tmpfs to exchange batches between CPU and GPU workers
+SHM_DIRS = ("/dev/shm", "/tmp")
+# Free bytes a tmpfs needs to be used, e.g. the default 64MB /dev/shm of a container
+# is too small
+SHM_MIN_FREE = 1 << 30
 
 
 class StopType:
@@ -198,6 +205,228 @@ def batch_from_bytes(value):
     if isinstance(value, tuple):
         return tuple(batch_from_bytes(item) for item in value)
     return value
+
+
+@dataclass
+class ShmTensor:
+    """
+    The ShmTensor describes a tensor stored in the file of a `ShmBatch`, as `size`
+    contiguous bytes that start `offset` bytes after the beginning of the file
+    """
+
+    offset: int
+    size: int
+    dtype: object
+    shape: tuple
+    names: object = None
+
+
+@dataclass
+class ShmFoldedTensor:
+    """
+    The ShmFoldedTensor describes a `FoldedTensor` stored in the file of a `ShmBatch`,
+    with a `ShmTensor` in place of its data, indexer and mask
+    """
+
+    data: ShmTensor
+    lengths: object
+    data_dims: object
+    full_names: object
+    indexer: object
+    mask: object
+
+
+@dataclass
+class ShmBatch:
+    """
+    The ShmBatch is what a worker puts in a queue in place of a batch of tensors,
+    once `batch_to_shm` has copied these tensors into a file
+
+    Attributes
+    ----------
+    path
+        File that contains the tensors, in a folder in RAM
+    tree
+        The batch with a `ShmTensor` in place of each tensor
+    """
+
+    path: str
+    tree: object
+
+
+# Files that this process created, path -> mmap. The first byte of a file is 1 from
+# the moment we write a batch in it until the other process has dropped its tensors
+shm_pool = {}
+# Files of the other workers that this process has already mapped, path -> mmap
+shm_seen = {}
+# The threads of the stages of a worker share `shm_pool` and `shm_seen`
+shm_lock = threading.Lock()
+
+
+def to_shm_tree(value, tensors):
+    """
+    Replace each tensor of a batch by a `ShmTensor` that tells where `batch_to_shm`
+    will copy it in the file, and append the `(offset, tensor)` pairs to `tensors`
+    """
+    if is_folded_tensor(value):
+        return ShmFoldedTensor(
+            data=to_shm_tree(value.as_tensor(), tensors),
+            lengths=value.lengths,
+            data_dims=value.data_dims,
+            full_names=value.full_names,
+            indexer=to_shm_tree(value.indexer, tensors),
+            mask=to_shm_tree(value._mask, tensors),
+        )
+    if isinstance(value, torch.Tensor):
+        value = value.detach()
+        names = getattr(value, "names", None)
+        names = tuple(names) if names and any(names) else None
+        if names is not None:  # pragma: no cover
+            value = value.rename(None)
+        # The first 16 bytes of the file are kept for the flag, and each tensor
+        # starts at a multiple of 16 bytes, which fits the largest dtype
+        offset = 16
+        if tensors:
+            offset, last = tensors[-1]
+            offset += -(-last.numel() * last.element_size() // 16) * 16
+        tensors.append((offset, value))
+        size = value.numel() * value.element_size()
+        return ShmTensor(offset, size, value.dtype, tuple(value.shape), names)
+    if isinstance(value, dict):
+        return {key: to_shm_tree(item, tensors) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(to_shm_tree(item, tensors) for item in value)
+    return value
+
+
+def from_shm_tree(value, data):
+    """
+    Rebuild the batch described by the `tree` of a `ShmBatch`, each tensor is a view
+    of `data`, the uint8 tensor that maps the whole file
+    """
+    if isinstance(value, ShmFoldedTensor):
+        import foldedtensor as ft
+
+        return ft.FoldedTensor(
+            data=from_shm_tree(value.data, data),
+            lengths=value.lengths,
+            data_dims=value.data_dims,
+            full_names=value.full_names,
+            indexer=from_shm_tree(value.indexer, data),
+            mask=from_shm_tree(value.mask, data),
+        )
+    if isinstance(value, ShmTensor):
+        tensor = data[value.offset : value.offset + value.size]
+        tensor = tensor.view(value.dtype).view(value.shape)
+        if value.names is not None:  # pragma: no cover
+            tensor = tensor.refine_names(*value.names)
+        return tensor
+    if isinstance(value, dict):
+        return {key: from_shm_tree(item, data) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(from_shm_tree(item, data) for item in value)
+    return value
+
+
+def map_shm_file(path):
+    """
+    Map a file of batches in the memory of this process, so that `batch_to_shm` and
+    `batch_from_shm` write and read its tensors in place
+    """
+    fd = os.open(path, os.O_RDWR)
+    try:
+        # MAP_POPULATE maps every page now, otherwise each first access to a page
+        # (i.e. the whole first batch) goes through a page fault
+        return mmap.mmap(fd, 0, flags=mmap.MAP_SHARED | mmap.MAP_POPULATE)
+    finally:
+        os.close(fd)
+
+
+def batch_to_shm(batch, shm_dir):
+    """
+    Prepare a batch to be put in a queue between a CPU worker and a GPU worker.
+
+    With `batch_to_bytes`, the queue pickles the tensors and writes them into its
+    pipe, then the other process reads the pipe and unpickles them, which copies
+    each tensor several times. Here we copy the tensors once (straight from the GPU
+    if they are there) into a file of `shm_dir`, a folder in RAM, and the queue only
+    carries a `ShmBatch`, i.e. the path of this file and where each tensor is in it.
+    The other process maps the file and reads the tensors in place with
+    `batch_from_shm`.
+
+    Since creating a file costs more than the copy, we reuse a file of `shm_pool`
+    once the other process has dropped the tensors of the previous batch. If there
+    is no `shm_dir` or no room left in it, we fall back to `batch_to_bytes`.
+
+    Parameters
+    ----------
+    batch
+        Nested dicts, lists and tuples of tensors, or anything else (e.g. an
+        exception), which is returned as it is
+    shm_dir
+        Folder created by the `MultiprocessingStreamExecutor` in a tmpfs, or None
+        if it found none
+
+    Returns
+    -------
+    ShmBatch or object
+        Value to put in the queue, that `batch_from_shm` turns back into a batch
+    """
+    if shm_dir is None:
+        return batch_to_bytes(batch)
+    tensors = []
+    tree = to_shm_tree(batch, tensors)
+    if not tensors:
+        return batch
+    offset, last = tensors[-1]
+    size = offset + last.numel() * last.element_size()
+    with shm_lock:
+        path = next(
+            (p for p, buf in shm_pool.items() if buf[0] == 0 and len(buf) >= size),
+            None,
+        )
+        if path is None:
+            path = f"{shm_dir}/{os.getpid()}-{len(shm_pool)}"
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+            try:
+                # We round the size up so that later batches fit in this file, and
+                # we allocate it now since writing in a tmpfs that became full
+                # would kill the process
+                os.posix_fallocate(fd, 0, max(1 << 20, 1 << (size - 1).bit_length()))
+            except OSError:
+                os.unlink(path)
+                return batch_to_bytes(batch)
+            finally:
+                os.close(fd)
+            shm_pool[path] = map_shm_file(path)
+        buf = shm_pool[path]
+        buf[0] = 1
+    data = torch.frombuffer(buf, dtype=torch.uint8)
+    for offset, tensor in tensors:
+        end = offset + tensor.numel() * tensor.element_size()
+        data[offset:end].view(tensor.dtype).view(tensor.shape).copy_(tensor)
+    return ShmBatch(path, tree)
+
+
+def batch_from_shm(value):
+    """
+    Turn what `batch_to_shm` returned in another process back into a batch. The
+    tensors of a `ShmBatch` are views of its file, which stays marked as used
+    (its first byte) as long as one of these tensors is alive.
+    """
+    if not isinstance(value, ShmBatch):
+        return batch_from_bytes(value)
+    import numpy as np
+
+    with shm_lock:
+        if value.path not in shm_seen:
+            shm_seen[value.path] = map_shm_file(value.path)
+        buf = shm_seen[value.path]
+    # torch keeps `array` alive while a tensor reads its memory, so its collection
+    # tells us when to hand the file back to the process that wrote it
+    array = np.frombuffer(buf, dtype=np.uint8)
+    weakref.finalize(array, buf.__setitem__, 0, 0)
+    return from_shm_tree(value.tree, torch.from_numpy(array))
 
 
 class ForkingPickler(dill.Pickler):
@@ -530,6 +759,7 @@ class Worker:
         stream_path: str,
         devices: Dict[str, Union[str, "torch.device"]],
         gpu_semaphores: Dict[str, multiprocessing.Semaphore],
+        shm_dir: str | None,
     ):
         super(Worker, self).__init__()
 
@@ -539,6 +769,7 @@ class Worker:
         self.stream: Stream = None  # will be assigned in run
         self.stages: List[Stage] = None  # will be assigned in run
         self.devices = devices
+        self.shm_dir = shm_dir
         self.num_producers_alive = {}
         self.stop = False
 
@@ -791,7 +1022,7 @@ class CPUWorker(Worker):
         postprocess = getattr(self.stages[stage - 1].gpu_op, "postprocess", None)
         preserve_output_order = self.stream.preserve_output_order
         for batch_id, result in items:
-            result = batch_from_bytes(result)
+            result = batch_from_shm(result)
             x = self.active_batches[stage - 1]
             slot = next(s for s in x if s[0] == batch_id)
             _, docs, inputs, output = slot
@@ -847,7 +1078,7 @@ class CPUWorker(Worker):
                 batch = torch_pipe.prepare_batch(docs, device=None)
                 inputs = None
             hash_batch(batch)
-            batch = batch_to_bytes(batch)
+            batch = batch_to_shm(batch, self.shm_dir)
 
             self.active_batches[stage].append([batch_id, docs, inputs, None])
 
@@ -948,10 +1179,10 @@ class GPUWorker(Worker):
                     pipe = self.stages[stage].gpu_op
                     pipe.enable_cache(batch_id)
                     try:
-                        batch = batch_from_bytes(batch)
+                        batch = batch_from_shm(batch)
                         batch = pipe.batch_to_device(batch, device=device)
                         batch = pipe(batch)
-                        batch = batch_to_bytes(batch)
+                        batch = batch_to_shm(batch, self.shm_dir)
                     except Exception as exc:
                         batch = exc
 
@@ -1125,6 +1356,26 @@ class MultiprocessingStreamExecutor:
         if len(self.gpu_worker_names):
             self.gpu_temp_file = tempfile.NamedTemporaryFile(delete=False)
 
+        # CPU and GPU workers exchange their batches through files, which is only
+        # faster than the pipes of the queues if these files are in RAM, so we look
+        # for a tmpfs with enough room (there is none outside Linux), and without
+        # one `shm_dir` stays None and `batch_to_shm` sends bytes through the pipes
+        self.shm_dir = None
+        if len(self.gpu_worker_names) and os.path.exists("/proc/mounts"):
+            with open("/proc/mounts") as f:
+                tmpfs = {line.split()[1] for line in f if line.split()[2] == "tmpfs"}
+            for path in SHM_DIRS:
+                mount = os.path.realpath(path)
+                while not os.path.ismount(mount):
+                    mount = os.path.dirname(mount)
+                if (
+                    mount in tmpfs
+                    and os.access(path, os.W_OK)
+                    and shutil.disk_usage(path).free >= SHM_MIN_FREE
+                ):
+                    self.shm_dir = tempfile.mkdtemp(prefix="edsnlp-", dir=path)
+                    break
+
         self.cpu_workers = []
         self.gpu_workers = []
         devices = {
@@ -1147,6 +1398,7 @@ class MultiprocessingStreamExecutor:
                     for (c, gpu), sem in self.gpu_semaphores.items()
                     if cpu == c
                 },
+                shm_dir=self.shm_dir,
             )
             self.cpu_workers.append(
                 mp.Process(
@@ -1170,6 +1422,7 @@ class MultiprocessingStreamExecutor:
                     for (cpu, g), sem in self.gpu_semaphores.items()
                     if gpu == g
                 },
+                shm_dir=self.shm_dir,
             )
             self.gpu_workers.append(
                 mp.Process(
@@ -1195,6 +1448,11 @@ class MultiprocessingStreamExecutor:
             f"workers on {gpu_worker_devices} in {mp.get_start_method()} mode "
             f"to run {len(self.stages)} stage{'s' if len(self.stages) > 1 else ''}.",
         )
+        if num_gpu_workers:
+            logging.info(
+                "CPU and GPU workers exchange batches through "
+                + (f"files in {self.shm_dir}" if self.shm_dir else "pipes")
+            )
 
     def run(self):
         self.revert_pickler = replace_pickler()
@@ -1473,6 +1731,9 @@ class MultiprocessingStreamExecutor:
         self.final_barrier.wait()
         for worker in (*self.cpu_workers, *self.gpu_workers):
             worker.join()
+        # The workers have exited, so nothing maps the files of the batches anymore
+        if self.shm_dir is not None:
+            shutil.rmtree(self.shm_dir, ignore_errors=True)
 
         queues = [
             self.main_control_queue,

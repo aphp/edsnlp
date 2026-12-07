@@ -255,7 +255,7 @@ asyncio.run(main())
 # Out: [[('covid', True)], [('coronavirus', False)]]
 ```
 
-`executor.submit(doc)` takes one document and returns an awaitable that gives the result for this document.
+`executor.submit(doc)` takes one document and returns an awaitable that gives the result for this document. The [Deploying as an API](/tutorials/deploying-as-an-api) tutorial uses it to serve a pipeline over HTTP.
 
 ### Batches
 
@@ -279,7 +279,7 @@ This only holds for executors. In the other streams of this page, the first exce
 
 !!! warning "A worker process that dies is not replaced"
 
-    When a worker process is killed (e.g. by the system for lack of memory), the documents it was processing are never answered, while the other workers keep processing theirs. Put a timeout on the awaitables, and restart the process when it expires.
+    When a worker process is killed (e.g. by the system for lack of memory), the documents it was processing are never answered, while the other workers keep processing theirs. Put a timeout on the awaitables, and restart the process when it expires. This is what [`python -m edsnlp.serve`](/tutorials/deploying-as-an-api) does with its `stall_timeout` option.
 
 ### Read from a queue with `edsnlp.data.from_queue()` {: #edsnlp.data.base.from_queue }
 

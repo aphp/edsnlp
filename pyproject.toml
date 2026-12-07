@@ -38,6 +38,10 @@ ml = [
     "transformers>=4.0.0",
     "accelerate>=0.20.3",
 ]
+serve = [
+    "starlette",
+    "uvicorn",
+]
 
 [dependency-groups]
 docs = [
@@ -72,6 +76,7 @@ dev = [
     "PyStemmer",
     "openai",
     "edsnlp[ml]",
+    "edsnlp[serve]",
     "tensorboard",
     "optuna>=4.0.0",
     "plotly>=5.18.0", # required by optuna viz

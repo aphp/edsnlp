@@ -6,6 +6,10 @@
 
 - New `edsnlp.data.converters.InputConverterError`, the exception that an input converter raises on an object that it cannot read. The `omop` converter now raises it on an object without `note_text`, instead of a `KeyError`.
 - New `edsnlp.data.from_queue` reader and `Stream.executor()` method to process docs on demand, e.g. in an API: `await executor.submit(doc)` returns the processed doc, or what `executor(converter=...)` makes of it as in the writers, and docs submitted at the same time are batched together. A doc waits at most 20 ms for its batch to be full, which you can change with `from_queue(batch_wait_timeout=...)`.
+- New `python -m edsnlp.serve --pipeline path/or/package --output_converter ents --port 8000` command to serve a pipeline over HTTP (requires `edsnlp[serve]`, see the [Deploying as an API](https://aphp.github.io/edsnlp/latest/tutorials/deploying-as-an-api/) tutorial):
+    - `POST /process` runs the pipeline on `{"docs": [...]}`, batches together the docs of concurrent requests, and answers one result per doc in `results`, e.g. its list of entities with the `ents` converter. When some docs fail, it answers 422 with the other results, and each failed doc gets `{"error": "invalid_doc", "message": "..."}` if its input converter raised an `InputConverterError`, or `{"error": "pipeline_error"}` for any other exception, which only goes to the logs of the server
+    - `GET /health` answers once the pipeline is loaded
+    - `GET /status` gives the version, doc counters and GPUs of the server
 
 ### Changed
 

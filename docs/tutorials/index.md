@@ -77,13 +77,13 @@ We provide step-by-step guides to get you started. We cover the following use-ca
     ---
     Aggregate the results of your pipeline at the document level.
 
-=== card {: href=/advanced-tutorials/fastapi }
+=== card {: href=/tutorials/deploying-as-an-api }
 
     :fontawesome-solid-server:
-    **FastAPI**
+    **Deploying as an API**
 
     ---
-    Deploy your pipeline as an API.
+    Serve your pipeline over HTTP with one command, or in a custom app.
 
 === card {: href=/tutorials/visualization }
 

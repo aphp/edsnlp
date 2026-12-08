@@ -496,13 +496,18 @@ class TrainableNerCrf(TorchComponent[NERBatchOutput, NERBatchInput], BaseNERComp
         return collated
 
     def forward(self, batch: NERBatchInput) -> NERBatchOutput:
-        embeddings = self.embedding(batch["embedding"])["embeddings"]
-        embeddings = embeddings.refold("context", "word")
-        mask = embeddings.mask
-        # batch words (labels tags) -> batch words labels tags
-        num_contexts, num_words = embeddings.shape[:-1]
+        embeddings = self.embedding(batch["embedding"])["embeddings"].refold("word")
+        # The embeddings are much wider than the scores (e.g. 768 values per word
+        # against 5 per label), so we compute the scores on the flat words, and we
+        # only pad the scores to the longest context for the CRF
+        scores = embeddings.with_data(self.linear(embeddings.as_tensor())).refold(
+            "context", "word"
+        )
+        mask = scores.mask
+        # contexts words (labels tags) -> contexts words labels tags
+        num_contexts, num_words = scores.shape[:-1]
         num_labels = len(self.labels)
-        scores = self.linear(embeddings).view((num_contexts, num_words, num_labels, 5))
+        scores = scores.as_tensor().view((num_contexts, num_words, num_labels, 5))
         probs = None
         if self.compute_confidence_score:
             probs = torch.nn.functional.softmax(scores, dim=-1)

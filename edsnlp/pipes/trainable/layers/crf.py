@@ -206,6 +206,10 @@ class LinearChainCRF(torch.nn.Module):
 
         bi_transitions = torch.stack([transitions, transitions.t()], dim=0).unsqueeze(1)
 
+        # We add the start and end transitions to a copy, so that the emissions of
+        # the caller stay as they are
+        emissions = emissions.clone()
+
         # add start transitions (ie cannot start with ...)
         emissions[:, 0] = emissions[:, 0] + start_transitions
 

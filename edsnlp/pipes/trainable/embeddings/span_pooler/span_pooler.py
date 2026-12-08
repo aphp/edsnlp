@@ -216,15 +216,15 @@ class SpanPooler(SpanEmbeddingComponent, BaseComponent):
                 "embeddings": batch["begins"].with_data(span_embeds),
             }
 
-        # Embeddings may also come as flat words, the indices below need padded contexts
-        embeds = self.embedding(batch["embedding"])["embeddings"].refold(
-            "context", "word"
-        )
-        _, n_words, dim = embeds.shape
-        flat_embeds = embeds.view(-1, dim)
-        # The embedding shape supplies the padded context width for each word index
-        flat_indices = n_words * batch["sequence_idx"] + batch["word_indices"]
-        span_embeds = self.pooling(flat_embeds, flat_indices, batch["offsets"])
+        # We pool on the flat words, so that the embeddings are never padded to the
+        # longest context
+        embeds = self.embedding(batch["embedding"])["embeddings"].refold("word")
+        # A word is at the index of the first word of its context + its position in
+        # this context
+        context_sizes = torch.as_tensor(embeds.lengths[-1], device=device)
+        context_starts = context_sizes.cumsum(0) - context_sizes
+        flat_indices = context_starts[batch["sequence_idx"]] + batch["word_indices"]
+        span_embeds = self.pooling(embeds.as_tensor(), flat_indices, batch["offsets"])
         span_embeds = self.feed_forward(span_embeds)
 
         return {

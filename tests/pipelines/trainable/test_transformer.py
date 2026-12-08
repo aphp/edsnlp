@@ -91,7 +91,7 @@ def test_span_getter(gold):
     batch = trf.collate(batch)
     batch = trf.batch_to_device(batch, device=trf.device)
     res = trf(batch)
-    assert res["embeddings"].shape == (2, 5, 32)
+    assert res["embeddings"].refold("context", "word").shape == (2, 5, 32)
 
 
 def test_preprocess_suppresses_transformers_sequence_length_warning(caplog):

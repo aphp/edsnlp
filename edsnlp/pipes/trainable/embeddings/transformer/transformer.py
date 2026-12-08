@@ -61,7 +61,8 @@ TransformerBatchOutput = TypedDict(
 )
 """
 embeddings: FoldedTensor
-    The embeddings of the words
+    The embeddings of the words, as flat words of shape `(n_words, embedding_size)`.
+    Call `.refold("context", "word")` to pad them to the longest context
 cls: torch.Tensor
     The embedding of the first wordpiece (the `[CLS]` token for BERT-like models)
     of each window, of shape `(n_windows, embedding_size)`. A context longer than
@@ -116,6 +117,19 @@ class Transformer(WordEmbeddingComponent[TransformerBatchInput]):
             stride=96,
         ),
     )
+
+    doc1 = nlp.make_doc("My name is Michael.")
+    doc2 = nlp.make_doc("And I am the best boss in the world.")
+    batch = nlp.pipes.transformer.prepare_batch([doc1, doc2])
+    res = nlp.pipes.transformer(batch)
+
+    # Embeddings are flat words, without padding
+    print(res["embeddings"].shape)
+    # Out: torch.Size([15, 32])
+
+    # Refolding groups the embeddings by sample, padded to the longest one
+    print(res["embeddings"].refold("sample", "word").shape)
+    # Out: torch.Size([2, 10, 32])
     ```
 
     You can then compose this embedding with a task specific component such as
@@ -593,7 +607,7 @@ class Transformer(WordEmbeddingComponent[TransformerBatchInput]):
         word_embeddings[batch["empty_word_indices"]] = self.empty_word_embedding
 
         return {
-            "embeddings": word_embeddings.refold("context", "word"),
+            "embeddings": word_embeddings,
             "cls": wordpiece_embeddings[:, 0, :],
             "cls_contexts": batch["window_contexts"],
         }

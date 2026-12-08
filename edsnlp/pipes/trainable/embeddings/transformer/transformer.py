@@ -504,10 +504,17 @@ class Transformer(WordEmbeddingComponent[TransformerBatchInput]):
             if auto_batch_size:  # pragma: no cover
                 max_tokens = INITIAL_MAX_TOKENS_PER_DEVICE
                 torch.cuda.synchronize(device)
-                total_mem = torch.cuda.get_device_properties(device).total_memory
-                allocated_mem = torch.cuda.memory_allocated(device)
                 torch.cuda.reset_peak_memory_stats(device)
-                free_mem = total_mem - allocated_mem
+                allocated_mem = torch.cuda.memory_allocated(device)
+                # On a GPU shared with other processes, or when the process has a
+                # memory limit (e.g. with MPS), we cannot count on the memory of the
+                # whole GPU, so we read what this process can still allocate, i.e.
+                # the free memory seen by CUDA plus the cache of PyTorch
+                free_mem = (
+                    torch.cuda.mem_get_info(device)[0]
+                    + torch.cuda.memory_reserved(device)
+                    - allocated_mem
+                )
 
                 if self._mem_per_unit is not None:
                     max_tokens = max(1, int(free_mem // self._mem_per_unit))
@@ -538,8 +545,14 @@ class Transformer(WordEmbeddingComponent[TransformerBatchInput]):
                 )
 
                 if auto_batch_size:  # pragma: no cover
-                    batch_mem = torch.cuda.max_memory_allocated(device)
-                    current_mem_per_unit = batch_mem / min(total_tokens, max_tokens)
+                    # We measure what the forward passes took on top of the memory
+                    # allocated before them (e.g. the weights), per token of the
+                    # largest one, so that `free_mem // _mem_per_unit` tokens fit in
+                    # `free_mem`
+                    batch_mem = torch.cuda.max_memory_allocated(device) - allocated_mem
+                    current_mem_per_unit = batch_mem / min(
+                        total_tokens, max_windows * input_ids.size(1)
+                    )
                     if self._mem_per_unit is None:
                         self._mem_per_unit = current_mem_per_unit
                     self._mem_per_unit = (

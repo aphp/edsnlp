@@ -10,7 +10,7 @@ edsnlp/core/__init__.py                                                         
 edsnlp/core/pipeline.py                                                                   461      5  98.92%   605, 713-715, 745
 edsnlp/core/registries.py                                                                 222      3  98.65%   139, 144, 149
 edsnlp/core/stream.py                                                                     429      5  98.83%   156, 204-205, 1129-1130
-edsnlp/core/torch_component.py                                                            190      2  98.95%   408, 454
+edsnlp/core/torch_component.py                                                            190      3  98.42%   282, 408, 454
 edsnlp/data/__init__.py                                                                     3      0 100.00%
 edsnlp/data/base.py                                                                       101      0 100.00%
 edsnlp/data/brat.py                                                                         5      0 100.00%
@@ -405,22 +405,22 @@ edsnlp/pipes/trainable/embeddings/span_pooler/factory.py                        
 edsnlp/pipes/trainable/embeddings/span_pooler/span_pooler.py                               71      0 100.00%
 edsnlp/pipes/trainable/embeddings/text_cnn/__init__.py                                      0      0 100.00%
 edsnlp/pipes/trainable/embeddings/text_cnn/factory.py                                       3      0 100.00%
-edsnlp/pipes/trainable/embeddings/text_cnn/text_cnn.py                                     22      0 100.00%
+edsnlp/pipes/trainable/embeddings/text_cnn/text_cnn.py                                     30      0 100.00%
 edsnlp/pipes/trainable/embeddings/transformer/__init__.py                                   0      0 100.00%
 edsnlp/pipes/trainable/embeddings/transformer/factory.py                                    3      0 100.00%
-edsnlp/pipes/trainable/embeddings/transformer/transformer.py                              175      3  98.29%   179, 204, 208
+edsnlp/pipes/trainable/embeddings/transformer/transformer.py                              176      3  98.30%   196, 221, 225
 edsnlp/pipes/trainable/embeddings/typing.py                                                22      0 100.00%
 edsnlp/pipes/trainable/extractive_qa/__init__.py                                            0      0 100.00%
 edsnlp/pipes/trainable/extractive_qa/extractive_qa.py                                      77      0 100.00%
 edsnlp/pipes/trainable/extractive_qa/factory.py                                             4      0 100.00%
 edsnlp/pipes/trainable/layers/__init__.py                                                   0      0 100.00%
-edsnlp/pipes/trainable/layers/crf.py                                                      149      3  97.99%   82, 92, 101
+edsnlp/pipes/trainable/layers/crf.py                                                      150      3  98.00%   82, 92, 101
 edsnlp/pipes/trainable/layers/metric.py                                                    42      0 100.00%
 edsnlp/pipes/trainable/layers/pooling.py                                                   21      0 100.00%
-edsnlp/pipes/trainable/layers/text_cnn.py                                                  56      0 100.00%
+edsnlp/pipes/trainable/layers/text_cnn.py                                                  30      0 100.00%
 edsnlp/pipes/trainable/ner_crf/__init__.py                                                  1      0 100.00%
 edsnlp/pipes/trainable/ner_crf/factory.py                                                   3      0 100.00%
-edsnlp/pipes/trainable/ner_crf/ner_crf.py                                                 186      4  97.85%   305, 313-314, 450
+edsnlp/pipes/trainable/ner_crf/ner_crf.py                                                 187      4  97.86%   305, 313-314, 450
 edsnlp/pipes/trainable/span_classifier/__init__.py                                          1      0 100.00%
 edsnlp/pipes/trainable/span_classifier/factory.py                                           3      0 100.00%
 edsnlp/pipes/trainable/span_classifier/span_classifier.py                                 171      1  99.42%   381
@@ -429,7 +429,7 @@ edsnlp/pipes/trainable/span_linker/factory.py                                   
 edsnlp/pipes/trainable/span_linker/span_linker.py                                         175      2  98.86%   403-404
 edsnlp/processing/__init__.py                                                               3      0 100.00%
 edsnlp/processing/deprecated_pipe.py                                                       53      2  96.23%   208-209
-edsnlp/processing/multiprocessing.py                                                      797     21  97.37%   362-369, 373-374, 397-402, 593-595, 1299, 1358-1363
+edsnlp/processing/multiprocessing.py                                                      915     21  97.70%   591-598, 602-603, 626-631, 824-826, 1557, 1616-1621
 edsnlp/processing/simple.py                                                                71      0 100.00%
 edsnlp/processing/spark.py                                                                 43      1  97.67%   51
 edsnlp/reducers.py                                                                         68      2  97.06%   116, 118
@@ -460,4 +460,4 @@ edsnlp/utils/stream_sentinels.py                                                
 edsnlp/utils/torch.py                                                                      81      9  88.89%   103, 119, 122-128, 144
 edsnlp/utils/typing.py                                                                     45      1  97.78%   43
 ----------------------------------------------------------------------------------------------------------------------
-TOTAL                                                                                   15241    262  98.28%
+TOTAL                                                                                   15344    263  98.29%

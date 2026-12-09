@@ -14,7 +14,7 @@ dependencies = [
     "pysimstring>=1.2.1",
     "regex",
     "spacy>=3.8.7,<4",
-    "confit>=0.13.0.dev1",
+    "confit>=0.13.1",
     "tqdm",
     "umls-downloader>=0.1.1",
     "pandas>=1.4.0",
@@ -37,6 +37,10 @@ ml = [
     "safetensors>=0.3.0",
     "transformers>=4.0.0",
     "accelerate>=0.20.3",
+]
+serve = [
+    "starlette",
+    "uvicorn",
 ]
 
 [dependency-groups]
@@ -72,6 +76,7 @@ dev = [
     "PyStemmer",
     "openai",
     "edsnlp[ml]",
+    "edsnlp[serve]",
     "tensorboard",
     "optuna>=4.0.0",
     "plotly>=5.18.0", # required by optuna viz

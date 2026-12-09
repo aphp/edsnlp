@@ -7,6 +7,7 @@ import textwrap
 import warnings
 from collections import namedtuple
 from copy import copy
+from dataclasses import dataclass
 from functools import wraps
 from inspect import isgeneratorfunction, signature
 from typing import (
@@ -25,7 +26,14 @@ from confit import VisibleDeprecationWarning
 from typing_extensions import Literal
 
 import edsnlp.data
-from edsnlp.utils.batching import BatchBy, BatchFn, BatchSizeArg, batchify, batchify_fns
+from edsnlp.utils.batching import (
+    BatchBy,
+    BatchFn,
+    BatchSizeArg,
+    BatchTimeoutSentinel,
+    batchify,
+    batchify_fns,
+)
 from edsnlp.utils.collections import flatten, flatten_once, shuffle
 from edsnlp.utils.stream_sentinels import StreamSentinel
 
@@ -68,6 +76,75 @@ def make_kwargs_str(kwargs, first=True):
     return join_sep.join(pre_sep + f"{k}={v!r}" for k, v in kwargs.items())
 
 
+@dataclass
+class StreamRecord:
+    """
+    The StreamRecord is what a `StreamExecutor` puts in the queue of its stream for
+    each submitted value. The operations of the stream apply to `value` and keep the
+    record, so that each output goes back to the awaitable of its value.
+
+    Attributes
+    ----------
+    id
+        Number given by the executor to the submitted value
+    value
+        Submitted value, then the result of each operation applied to it
+    error
+        Exception raised by an operation on this value, which makes the following
+        operations skip the record
+    """
+
+    id: Any
+    value: Any
+    error: BaseException | None = None
+
+    def __len__(self):
+        return len(self.value)
+
+
+def unwrap_stream_record(item):
+    return item.value if isinstance(item, StreamRecord) else item
+
+
+def update_stream_record_(item, value, error=None):
+    if not isinstance(item, StreamRecord):
+        return value
+
+    item.value = value
+    item.error = error
+    return item
+
+
+def update_stream_record_batch_(batch, values):
+    """
+    Put the results of a batch operation in the records of `batch` that have no
+    error, in the same order, and return `batch`. Outside an executor the batch has
+    no records, so we return `values` instead.
+    """
+    if not batch or not isinstance(batch[0], StreamRecord):
+        return values
+    pending = [item for item in batch if item.error is None]
+    values = list(values)
+    if len(pending) != len(values):
+        raise ValueError("Elementwise batch operation changed the batch size")
+
+    for item, value in zip(pending, values):
+        item.value = value
+        item.error = None
+    return batch
+
+
+def fail_stream_record_batch_(batch, error):
+    """
+    Give the exception raised by a batch operation to every record of `batch` that
+    had no error yet, and return `batch`
+    """
+    for item in batch:
+        if item.error is None:
+            update_stream_record_(item, item.value, error=error)
+    return batch
+
+
 class Op(abc.ABC):
     elementwise: bool
 
@@ -79,7 +156,11 @@ class FlattenOp(Op):
     elementwise = False
 
     def __call__(self, items):
-        return flatten(items)
+        for item in items:
+            if isinstance(item, BatchTimeoutSentinel):
+                yield item
+                continue
+            yield from flatten(item)
 
     def __repr__(self):
         return "flatten()"
@@ -89,7 +170,11 @@ class UnbatchifyOp(Op):
     elementwise = True
 
     def __call__(self, items):
-        return flatten_once(items)
+        for item in items:
+            if isinstance(item, BatchTimeoutSentinel):  # pragma: no cover
+                yield item
+                continue
+            yield from flatten_once((item,))
 
     def __repr__(self):
         return "unbatchify()"
@@ -144,11 +229,19 @@ class MapOp(Op):
 
     def __call__(self, items):
         if self.has_pipe_method:
+
+            def iter_items():
+                for x in items:
+                    if isinstance(x, (StreamSentinel, BatchTimeoutSentinel)):
+                        continue
+                    if isinstance(x, StreamRecord):
+                        raise ValueError(
+                            "Stream records require elementwise operations"
+                        )
+                    yield x
+
             CONTEXT[0], old = self.context, CONTEXT[0]
-            res = self.pipe.pipe(
-                (x for x in items if not isinstance(x, StreamSentinel)),
-                **self.kwargs,
-            )
+            res = self.pipe.pipe(iter_items(), **self.kwargs)
             CONTEXT[0] = old
             if self.is_generator:
                 yield from res
@@ -156,18 +249,31 @@ class MapOp(Op):
                 yield res
             return
         for item in items:
-            if isinstance(item, StreamSentinel):
+            if isinstance(item, (StreamSentinel, BatchTimeoutSentinel)):
                 yield item
                 continue
+            if isinstance(item, StreamRecord) and item.error is not None:
+                yield item
+                continue
+            if self.is_generator and isinstance(item, StreamRecord):
+                raise ValueError("Stream records require elementwise operations")
 
             CONTEXT[0], old = self.context, CONTEXT[0]
-            res = self.pipe(item, **self.kwargs)
-            CONTEXT[0] = old
+            try:
+                res = self.pipe(unwrap_stream_record(item), **self.kwargs)
+            except BaseException as exc:  # noqa: BLE001
+                CONTEXT[0] = old
+                if isinstance(item, StreamRecord):
+                    yield update_stream_record_(item, item.value, error=exc)
+                    continue
+                raise
+            else:
+                CONTEXT[0] = old
 
             if self.is_generator:
                 yield from res
             else:
-                yield res
+                yield update_stream_record_(item, res)
 
     def __repr__(self):
         if hasattr(self.pipe, "__self__"):
@@ -190,30 +296,67 @@ class MapBatchesOp(Op):
     def __call__(self, batches):
         if hasattr(self.pipe, "batch_process"):
             for batch in batches:
-                if isinstance(batch, StreamSentinel):
+                if isinstance(batch, (StreamSentinel, BatchTimeoutSentinel)):
                     yield batch
                     continue
+                if batch and isinstance(batch[0], StreamRecord):
+                    if self.is_generator:
+                        raise ValueError(
+                            "Stream records require elementwise operations"
+                        )
+                    pending = [item for item in batch if item.error is None]
+                    if not pending:
+                        yield batch
+                        continue
+                else:
+                    pending = batch
                 CONTEXT[0], old = self.context, CONTEXT[0]
-                res = self.pipe.batch_process(batch, **self.kwargs)
-                CONTEXT[0] = old
-                res = list(res) if self.is_generator else (res,)
-                yield from res
+                try:
+                    res = self.pipe.batch_process(
+                        [unwrap_stream_record(item) for item in pending],
+                        **self.kwargs,
+                    )
+                except BaseException as exc:  # noqa: BLE001
+                    CONTEXT[0] = old
+                    if batch and isinstance(batch[0], StreamRecord):
+                        yield fail_stream_record_batch_(batch, exc)
+                        continue
+                    raise
+                else:
+                    CONTEXT[0] = old
+                res = list(res) if self.is_generator else res
+                yield update_stream_record_batch_(batch, res)
         else:
             for batch in batches:
-                if isinstance(batch, StreamSentinel):
+                if isinstance(batch, (StreamSentinel, BatchTimeoutSentinel)):
                     yield batch
                     continue
                 results = []
                 for item in batch:
+                    if isinstance(item, StreamRecord) and item.error is not None:
+                        results.append(item)
+                        continue
+                    if self.is_generator and isinstance(item, StreamRecord):
+                        raise ValueError(
+                            "Stream records require elementwise operations"
+                        )
                     CONTEXT[0], old = self.context, CONTEXT[0]
-                    res = (
-                        item
-                        if isinstance(item, StreamSentinel)
-                        else self.pipe(item, **self.kwargs)
-                    )
-                    CONTEXT[0] = old
-                    res = list(res) if self.is_generator else (res,)
-                    results.extend(res)
+                    try:
+                        res = self.pipe(unwrap_stream_record(item), **self.kwargs)
+                    except BaseException as exc:  # noqa: BLE001
+                        CONTEXT[0] = old
+                        if isinstance(item, StreamRecord):
+                            results.append(
+                                update_stream_record_(item, item.value, error=exc)
+                            )
+                            continue
+                        raise
+                    else:
+                        CONTEXT[0] = old
+                    if self.is_generator:
+                        results.extend(res)
+                    else:
+                        results.append(update_stream_record_(item, res))
                 yield results
 
     def __repr__(self):
@@ -1016,6 +1159,47 @@ class Stream(metaclass=MetaStream):
                 backend = "simple"
         execute = getattr(edsnlp.processing, f"execute_{backend}_backend")
         return execute(self)
+
+    def executor(
+        self,
+        converter: Optional[Union[str, Callable]] = None,
+        **kwargs,
+    ):
+        """
+        Run this stream in a background thread and return an executor, to submit
+        values one at a time and await the result of each, for instance in the
+        requests of an API.
+
+        The stream must be created with `edsnlp.data.from_queue`, which is where the
+        batch timeout is set (`batch_wait_timeout`). It must have no writer, and only
+        contain operations that return one output per input.
+
+        Parameters
+        ----------
+        converter
+            Converter that turns each processed doc into the result of its awaitable,
+            e.g. `"omop"` or a function, as in the writers. It runs in the workers of
+            the stream, so only the converted results come back to the process that
+            awaits them. Without one, the awaitable gives the doc as it leaves the
+            stream.
+        kwargs
+            Options passed to the converter, documented on the
+            [Converters](/data/converters) page
+
+        Returns
+        -------
+        StreamExecutor
+            Executor whose `submit(value)` returns an awaitable that gives the
+            processed value, and whose `close()` stops the stream
+        """
+        from edsnlp.core.executor import StreamExecutor
+        from edsnlp.data.converters import get_doc2dict_converter
+
+        stream = self
+        if converter is not None:
+            converter, kwargs = get_doc2dict_converter(converter, kwargs)
+            stream = stream.map(converter, kwargs=kwargs)
+        return StreamExecutor(stream)
 
     def __iter__(self):
         return iter(self.execute())

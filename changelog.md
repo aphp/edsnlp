@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- New `edsnlp.data.converters.InputConverterError`, the exception that an input converter raises on an object that it cannot read. The `omop` converter now raises it on an object without `note_text`, instead of a `KeyError`.
+- New `edsnlp.data.from_queue` reader and `Stream.executor()` method to process docs on demand, e.g. in an API: `await executor.submit(doc)` returns the processed doc, or what `executor(converter=...)` makes of it as in the writers, and docs submitted at the same time are batched together. A doc waits at most 20 ms for its batch to be full, which you can change with `from_queue(batch_wait_timeout=...)`.
+- New `python -m edsnlp.serve --pipeline path/or/package --output_converter ents --port 8000` command to serve a pipeline over HTTP (requires `edsnlp[serve]`, see the [Deploying as an API](https://aphp.github.io/edsnlp/latest/tutorials/deploying-as-an-api/) tutorial):
+    - `POST /process` runs the pipeline on `{"docs": [...]}`, batches together the docs of concurrent requests, and answers one result per doc in `results`, e.g. its list of entities with the `ents` converter. When some docs fail, it answers 422 with the other results, and each failed doc gets `{"error": "invalid_doc", "message": "..."}` if its input converter raised an `InputConverterError`, or `{"error": "pipeline_error"}` for any other exception, which only goes to the logs of the server
+    - `GET /health` answers once the pipeline is loaded
+    - `GET /status` gives the version, doc counters and GPUs of the server
+
 ### Changed
 
 - `edsnlp.package` now uses `uv_build` as a build backend instead of hatchling, speeding up model packaging by a factor up to 2 for large models
@@ -23,6 +32,7 @@
 - `eds.ner_overlap` recall no longer changes from one run to the next, since a gold entity that overlaps a prediction of its label and a prediction of another label as much now always counts as found (the order of a set used to decide)
 - `eds.ner_crf` now computes its `joint` and `marginal` losses on windows of `window` words, like the decoding, and no longer along the whole training sequence. On sequences of several hundred words, the loss along the whole sequence went back up during training when the embedding was an `eds.text_cnn`, so models had to be trained on short pieces
 - `eds.transformer` with `max_tokens_per_device="auto"` now sizes its forward passes from the GPU memory that its process can still allocate. Before, it counted on the memory of the whole GPU, so on a GPU shared with other processes or under a memory limit (e.g. with MPS), it started with forward passes that could not fit and only shrank them after an out of memory error
+- EDS-NLP built from a git checkout after a release is now versioned e.g. `0.24.0+gabc1234` instead of `0.24.0.dev0+gabc1234`. The `.dev0` made this build sort before `0.24.0`, so it did not satisfy a requirement such as `edsnlp>=0.24.0`
 
 ## v0.24.0 (2026-11-13)
 

@@ -44,6 +44,7 @@ At the moment, we support the following data sources:
 | [Polars](./polars)            | Polars DataFrame objects   |
 | [Spark](./spark)              | Spark DataFrame objects    |
 | [Hugging Face datasets](./huggingface) | Datasets from the Hugging Face Hub |
+| [Queue](/concepts/inference#processing-documents-on-demand) | Values submitted one at a time, e.g. by the requests of an API |
 
 and the following schemas:
 

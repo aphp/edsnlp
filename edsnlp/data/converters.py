@@ -46,6 +46,16 @@ SCHEMA = {}
 
 _DEFAULT_TOKENIZER = None
 
+
+class InputConverterError(ValueError):
+    """
+    An InputConverterError is what an input converter raises, by convention, when the
+    object it was given cannot become a `Doc`, e.g. because a field is missing. Its
+    message only describes this object, so `edsnlp.serve` sends it back to the client
+    that sent the object, while it hides the message of any other exception.
+    """
+
+
 # For backward compatibility
 SequenceStr = AsList[str]
 
@@ -484,6 +494,8 @@ class OmopDict2DocConverter:
     def __call__(self, obj, tokenizer=None):
         # tok = get_current_tokenizer() if self.tokenizer is None else self.tokenizer
         tok = tokenizer or self.tokenizer or get_current_tokenizer()
+        if not isinstance(obj, dict) or "note_text" not in obj:
+            raise InputConverterError("Expected an object with a `note_text` field")
         doc = tok(obj["note_text"] or "")
         doc._.note_id = obj.get("note_id", obj.get(FILENAME))
         for obj_name, ext_name in self.doc_attributes.items():

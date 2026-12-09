@@ -52,7 +52,7 @@ nav:
       - tutorials/aggregating-results.md
       - tutorials/multiple-texts.md
       - tutorials/hpc.md
-      - advanced-tutorials/fastapi.md
+      - tutorials/deploying-as-an-api.md
       - tutorials/make-a-training-script.md
       - tutorials/training-ner.md
       - tutorials/training-span-classifier.md
@@ -243,6 +243,7 @@ plugins:
       redirect_maps:
         'pipes/trainable/span-qualifier.md': 'pipes/trainable/span-classifier.md'
         'tutorials/training.md': 'training/training-api.md'
+        'advanced-tutorials/fastapi.md': 'tutorials/deploying-as-an-api.md'
   - search:
   - minify:
       minify_html: true

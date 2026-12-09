@@ -29,6 +29,7 @@ from confit import Config
 from confit.utils.random import set_seed
 from spacy.tokens import Doc, Span
 
+import edsnlp
 from edsnlp.core.registries import registry
 from edsnlp.data.converters import AttributesMappingArg, get_current_tokenizer
 from edsnlp.metrics.dep_parsing import DependencyParsingMetric
@@ -266,3 +267,25 @@ def test_optimizer():
             0.0,
         ]
     )
+
+
+def test_scorer_custom_metric_cleans_its_docs():
+    def count_events(doc):
+        doc.user_data["n_events"] = len(doc.spans["events"])
+        return doc
+
+    # The metric keeps the gold events, which are the inputs of the scored component
+    class EventMetric:
+        def clean_doc(self, doc):
+            doc.ents = []
+
+        def __call__(self, golds, preds):
+            return [pred.user_data["n_events"] for pred in preds]
+
+    nlp = edsnlp.blank("eds")
+    nlp.add_pipe(count_events, name="count_events")
+    doc = nlp.make_doc("Fièvre puis toux.")
+    doc.spans["events"] = [doc[0:1], doc[2:3]]
+    assert GenericScorer(speed=False, events=EventMetric())(nlp, [doc]) == {
+        "events": [2]
+    }

@@ -109,7 +109,10 @@ class GenericScorer:
             defaults to True.
         metrics: Dict[str, Any]
             A keyword arguments mapping of metric names to metrics objects. See the
-            [metrics](/metrics) documentation for more info.
+            [metrics](/metrics) documentation for more info. A custom metric predicts
+            on copies of the docs without their entities and span groups, unless it
+            has a `clean_doc(doc)` method, which then cleans each copy instead, e.g.
+            to keep the gold spans that a relation model takes as inputs.
         """
         self.metrics = metrics
         self.speed = speed
@@ -213,8 +216,11 @@ class GenericScorer:
         for name, metric in metrics.items():
             pred_docs = [d.copy() for d in tqdm(docs, desc="Copying docs")]
             for d in pred_docs:
-                d.ents = []
-                d.spans.clear()
+                if hasattr(metric, "clean_doc"):
+                    metric.clean_doc(d)
+                else:
+                    d.ents = []
+                    d.spans.clear()
             preds = list(
                 nlp.pipe(tqdm(pred_docs, desc="Predicting")).set_processing(
                     batch_size=self.batch_size,

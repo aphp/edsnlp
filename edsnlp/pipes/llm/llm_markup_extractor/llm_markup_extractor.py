@@ -1,10 +1,9 @@
-import os
+import asyncio
 import warnings
-from collections import deque
+from functools import partial
 from typing import (
     Any,
     Callable,
-    Coroutine,
     Dict,
     Iterable,
     List,
@@ -13,7 +12,8 @@ from typing import (
     Union,
 )
 
-from spacy.tokens import Doc
+from confit import VisibleDeprecationWarning
+from spacy.tokens import Doc, Span
 from typing_extensions import Literal
 
 from edsnlp import registry
@@ -21,9 +21,8 @@ from edsnlp.core import PipelineProtocol
 from edsnlp.data.converters import DocToMarkupConverter, MarkupToDocConverter
 from edsnlp.pipes.base import BaseNERComponent
 from edsnlp.utils.fuzzy_alignment import align
+from edsnlp.utils.llm import LlmInvalidReply, LlmRunner
 from edsnlp.utils.span_getters import SpanGetterArg, SpanSetterArg, get_spans
-
-from ..async_worker import AsyncRequestWorker
 
 # TODO: find a good API for entity attribute extraction too since xml/md converters
 #       support attributes.
@@ -83,6 +82,13 @@ class LlmMarkupExtractor(BaseNERComponent):
        --enable-prefix-caching
     ```
 
+    Then point the `default` LLM service to it, in the environment of the Python
+    process (the URL is not saved with the pipeline):
+
+    ```bash { data-md-color-scheme="slate" }
+    export OPENAI_BASE_URL=http://localhost:8080/v1
+    ```
+
     You can then use the `llm_markup_extractor` component as follows:
 
     <!-- blacken-docs:off -->
@@ -126,7 +132,6 @@ class LlmMarkupExtractor(BaseNERComponent):
     nlp.add_pipe(
         eds.llm_markup_extractor(
             # OpenAI-compatible API like the local vLLM server above
-            api_url="http://localhost:8080/v1",
             model="my-custom-model",
             examples=train_docs,
             # Apply the model to each sentence separately
@@ -186,11 +191,12 @@ class LlmMarkupExtractor(BaseNERComponent):
         Pipeline object.
     name : str
         Component name.
-    api_url : str
-        The base URL of the OpenAI-compatible API.
-        You must explicitly provide this to avoid leaking requests to
-        the public OpenAI API. Should you work with sensitive data,
-        consider using a self-hosted model.
+    service : str
+        Name of the LLM service, whose URL and key the runner reads from the
+        environment variables `OPENAI_BASE_URL` and `OPENAI_API_KEY` for the
+        `default` service, or `EDSNLP_LLM_<NAME>_URL` and `EDSNLP_LLM_<NAME>_API_KEY`,
+        see [LlmRunner][edsnlp.utils.llm.LlmRunner]. The URL is never saved with the
+        pipeline
     model : str
         The model name to use. Must be available on the API server.
     markup_mode : Literal["xml", "md"]
@@ -240,13 +246,25 @@ class LlmMarkupExtractor(BaseNERComponent):
         to annotate from few-shot examples. Default to the same as `span_setter`.
     seed : Optional[int]
         Optional seed forwarded to the API.
-    max_concurrent_requests : int
-        Maximum number of concurrent span requests per document.
+    max_concurrent_requests : Optional[int]
+        Number of requests in flight at most to the URL of the service, over every LLM
+        component of the process (the smallest value applies, 64 when none is set),
+        see [LlmRunner][edsnlp.utils.llm.LlmRunner].
     api_kwargs : Dict[str, Any]
         Extra keyword arguments forwarded to `chat.completions.create`.
     on_error : Literal["raise", "warn"]
         Error handling strategy. If `"raise"`, exceptions are raised. If `"warn"`,
         exceptions are logged as warnings and processing continues.
+    max_attempts : int
+        Number of requests per context at most, a retry asks again when the
+        request failed or the answer stopped at `max_tokens`.
+    cache : Optional[str]
+        Path of a SQLite file where answers are stored as they arrive, so that
+        an interrupted run resumes without asking them again, see
+        [LlmRunner][edsnlp.utils.llm.LlmRunner].
+    api_url : Optional[str]
+        Deprecated, set the URL of the service in an environment variable instead.
+        When given, it is used instead of the service URL and saved as null
 
     Authors and citation
     --------------------
@@ -259,8 +277,8 @@ class LlmMarkupExtractor(BaseNERComponent):
         nlp: PipelineProtocol,
         name: str = "llm_markup_extractor",
         *,
-        api_url: str,
         model: str,
+        service: str = "default",
         prompt: Union[
             str, Callable[[str, List[Tuple[str, str]]], List[Dict[str, str]]]
         ],
@@ -273,15 +291,21 @@ class LlmMarkupExtractor(BaseNERComponent):
         span_setter: SpanSetterArg = {"ents": True},
         span_getter: Optional[SpanGetterArg] = None,
         seed: Optional[int] = None,
-        max_concurrent_requests: int = 1,
+        max_concurrent_requests: Optional[int] = None,
         api_kwargs: Optional[Dict[str, Any]] = None,
         on_error: Literal["raise", "warn"] = "raise",
+        max_attempts: int = 1,
+        cache: Optional[str] = None,
+        api_url: Optional[str] = None,
     ):
-        import openai
-
+        if api_url is not None:
+            warnings.warn(
+                "`api_url` is deprecated, set the URL of the LLM service in the "
+                "OPENAI_BASE_URL environment variable (or EDSNLP_LLM_<NAME>_URL for "
+                "another `service`) instead",
+                VisibleDeprecationWarning,
+            )
         self.lang = nlp.lang
-        self.api_url = api_url
-        self.model = model
         if span_getter is None:
             span_getter = span_setter
         self.context_getter = context_getter
@@ -296,30 +320,32 @@ class LlmMarkupExtractor(BaseNERComponent):
         self.examples = [(doc.text, self.doc_to_markup(doc)) for doc in examples]
         self.max_few_shot_examples = max_few_shot_examples
         self.span_setter = span_setter
-        # Double check just in case, but confit should have caught this
-        assert api_url is not None, "api_url must be provided"
-        api_key = os.getenv("OPENAI_API_KEY", "")
-        self.client = openai.OpenAI(
-            base_url=self.api_url,
-            api_key=api_key or None,
-            _enforce_credentials=bool(api_key),
+        self.runner = LlmRunner(
+            model,
+            service=service,
+            params={
+                **({"seed": seed} if seed is not None else {}),
+                **(api_kwargs or {}),
+            },
+            max_concurrency=max_concurrent_requests,
+            max_attempts=max_attempts,
+            cache=cache,
         )
-        self.async_client = openai.AsyncOpenAI(
-            base_url=self.api_url,
-            api_key=api_key or None,
-            _enforce_credentials=bool(api_key),
-        )
+        self.runner.api_url = api_url
         self.prompt = prompt
-        self.api_kwargs = api_kwargs or {}
-        self.max_concurrent_requests = max_concurrent_requests
         self.on_error = on_error
         self.alignment_threshold = alignment_threshold
-        if seed is not None:
-            api_kwargs["seed"] = seed
         self.retriever = None
         if self.max_few_shot_examples > 0 and use_retriever is not False:
             self.build_few_shot_retriever_(self.examples)
         super().__init__(nlp=nlp, name=name, span_setter=span_setter)
+
+    def to_disk(self, path, *, exclude=set()):
+        """
+        Return the config overrides of the saved pipeline, where the deprecated
+        `api_url` is null, so that a loaded pipeline uses the URL of its service
+        """
+        return {"api_url": None} if self.runner.api_url else {}
 
     def _handle_err(self, msg):
         if self.on_error == "raise":
@@ -331,11 +357,15 @@ class LlmMarkupExtractor(BaseNERComponent):
         super().set_extensions()
 
     def __call__(self, doc):
-        return self.process(doc)
+        return next(iter(self.pipe([doc])))
 
-    def apply_markup_to_doc_(self, doclike: Any, markup_answer: str):
+    def read_markup(self, doclike: Any, markup_answer: str) -> List[Span]:
         """
-        Apply the markup answer to the doclike object.
+        Align the entities of the markup answer with the text of `doclike`, and
+        return the spans that `pipe` sets on the doc. An entity that cannot be
+        aligned is dropped, and since `pipe` uses this method as the `validate`
+        function of the requests, an answer whose markup fails to parse is asked
+        again
         """
         res_text, res_ents = self.markup_to_doc._parse(markup_answer)
         res_text = res_text.rstrip()
@@ -363,9 +393,7 @@ class LlmMarkupExtractor(BaseNERComponent):
             if span is None:
                 continue
             spans.append(span)
-
-        doc = doclike.doc if hasattr(doclike, "doc") else doclike
-        self.set_spans(doc, spans)
+        return spans
 
     def build_few_shot_retriever_(self, samples):
         # TODO: put in a new edsnlp retrievers module?
@@ -382,10 +410,10 @@ class LlmMarkupExtractor(BaseNERComponent):
         self.retriever.stemmer = stemmer
 
     def build_prompt(self, doc):
-        import bm25s
-
         few_shot_examples = []
         if self.retriever is not None:
+            import bm25s
+
             closest_texts_indices, scores = self.retriever.retrieve(
                 bm25s.tokenize(
                     doc.text,
@@ -411,22 +439,11 @@ class LlmMarkupExtractor(BaseNERComponent):
             messages = self.prompt(doc.text, few_shot_examples)
         return messages
 
-    def process(self, doc):
-        """
-        Handle a single doc
-        """
-        for ctx in get_spans(doc, self.context_getter):
-            messages = self.build_prompt(ctx)
-            markup_answer = self._llm_request_sync(messages)
-            self.apply_markup_to_doc_(ctx, markup_answer)
-
-        return doc
-
     def pipe(self, docs: Iterable[Doc]) -> Iterable[Doc]:
         """
         Extract entities concurrently, but yield results in the same order
-        as the input `docs`. Up to `max_concurrent_requests` span-level
-        requests are processed in parallel.
+        as the input `docs`. Each context of a doc is one request, and up to
+        `max_concurrent_requests` requests are in flight at once.
 
         Parameters
         ----------
@@ -438,113 +455,23 @@ class LlmMarkupExtractor(BaseNERComponent):
         Doc
             Processed documents in the original input order.
         """
-        if self.max_concurrent_requests <= 1:  # pragma: no cover
-            for doc in docs:
-                yield self.process(doc)
-            return
 
-        worker = AsyncRequestWorker.instance()
-
-        # Documents that are currently being processed, keyed by their
-        # index in the input stream.
-        pending_docs: Dict[int, Doc] = {}
-        # Number of remaining contexts to process for each document.
-        remaining_ctx_counts: Dict[int, int] = {}
-        # Fully processed documents waiting to be yielded in order.
-        buffer: Dict[int, Doc] = {}
-        next_to_yield = 0
-
-        # In-flight LLM requests: task_id -> (doc_index, context)
-        in_flight: Dict[int, Tuple[int, Any]] = {}
-
-        docs_iter = enumerate(docs)
-        ctx_queue: "deque[Tuple[int, Any]]" = deque()
-
-        def enqueue_new_docs() -> None:
-            # Fill the context queue up to `max_concurrent_requests`
-            nonlocal docs_iter
-            while len(ctx_queue) < self.max_concurrent_requests:
+        async def extract(doc):
+            async def extract_context(ctx):
+                *messages, prompt = self.build_prompt(ctx)
                 try:
-                    doc_idx, doc = next(docs_iter)
-                except StopIteration:
-                    break
-
-                pending_docs[doc_idx] = doc
-                contexts = list(get_spans(doc, self.context_getter))
-
-                if not contexts:
-                    remaining_ctx_counts[doc_idx] = 0
-                    buffer[doc_idx] = doc
-                else:
-                    remaining_ctx_counts[doc_idx] = len(contexts)
-                    for ctx in contexts:
-                        ctx_queue.append((doc_idx, ctx))
-
-        def submit_until_full() -> None:
-            while len(in_flight) < self.max_concurrent_requests and ctx_queue:
-                doc_idx, ctx = ctx_queue.popleft()
-                messages = self.build_prompt(ctx)
-                task_id = worker.submit(self._llm_request_coro(messages))
-                in_flight[task_id] = (doc_idx, ctx)
-
-        enqueue_new_docs()
-        submit_until_full()
-
-        while in_flight:
-            done_task_id = worker.wait_for_any(in_flight.keys())
-            result = worker.pop_result(done_task_id)
-            doc_idx, ctx = in_flight.pop(done_task_id)
-
-            if result is None:
-                pass
-            else:
-                res, err = result
-                if err is not None:
-                    self._handle_err(
-                        f"[llm_markup_extractor] failed for doc #{doc_idx}: {err!r}"
+                    return await self.runner.chat(messages=messages).ask(
+                        prompt["content"], validate=partial(self.read_markup, ctx)
                     )
-                else:
-                    try:
-                        self.apply_markup_to_doc_(ctx, str(res))
-                    except Exception as e:  # pragma: no cover
-                        import traceback
+                except LlmInvalidReply as exc:
+                    self._handle_err(
+                        f"[llm_markup_extractor] failed for doc {doc._.note_id}: {exc}"
+                    )
+                    return []
 
-                        traceback.print_exc()
-                        self._handle_err(
-                            f"[llm_markup_extractor] failed to parse result for doc "
-                            f"#{doc_idx}: {e!r} in {res!r}"
-                        )
+            contexts = get_spans(doc, self.context_getter)
+            for spans in await asyncio.gather(*map(extract_context, contexts)):
+                self.set_spans(doc, spans)
 
-            remaining_ctx_counts[doc_idx] -= 1
-            if remaining_ctx_counts[doc_idx] == 0:
-                buffer[doc_idx] = pending_docs.pop(doc_idx)
-
-            enqueue_new_docs()
-            submit_until_full()
-
-            while next_to_yield in buffer:
-                yield buffer.pop(next_to_yield)
-                next_to_yield += 1
-
-        while next_to_yield in buffer:  # pragma: no cover
-            yield buffer.pop(next_to_yield)
-            next_to_yield += 1
-
-    def _llm_request_sync(self, messages) -> str:
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            **self.api_kwargs,
-        )
-        return str(response.choices[0].message.content)
-
-    def _llm_request_coro(self, messages) -> Coroutine[Any, Any, str]:
-        async def _coro():
-            response = await self.async_client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                **self.api_kwargs,
-            )
-            return response.choices[0].message.content
-
-        return _coro()
+        for doc, _ in self.runner.map_docs(docs, extract):
+            yield doc

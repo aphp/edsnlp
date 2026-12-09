@@ -5,9 +5,12 @@
 ### Added
 
 - New `LlmRunner` (`edsnlp.utils.llm`) to write your own LLM annotation flows on an OpenAI-compatible API: `runner.map_docs(docs, fn)` runs an async `fn(doc)` on many docs at once, and `await chat.ask(prompt, validate)` asks a turn again until `validate` accepts the reply. We store the replies in a SQLite cache, so a stopped or edited run only sends the requests that changed
+- LLM components now send their requests through `LlmRunner` and accept `max_attempts` and `cache`. Since components that call the same server share its request slots, a doc now goes through every LLM component of a pipeline without waiting for the later docs
 
 ### Changed
 
+- LLM components now take the name of an LLM `service` instead of an `api_url`, and read its URL and key from environment variables (`OPENAI_BASE_URL` and `OPENAI_API_KEY` for the `default` service, `EDSNLP_LLM_<NAME>_URL` and `EDSNLP_LLM_<NAME>_API_KEY` for another one). Since a saved pipeline no longer holds a URL, loading a pipeline from someone else can no longer send your notes to their server. `api_url` still works but is deprecated, and saved as null
+- `max_concurrent_requests` of the LLM components now defaults to None and limits the requests in flight to a server over all the LLM components of the process (the smallest value set applies, 64 when none is set). Before, it was 1 per component
 - `edsnlp.package` now uses `uv_build` as a build backend instead of hatchling, speeding up model packaging by a factor up to 2 for large models
 - `edsnlp.package(code="dependency")` accepts a `code_dependency` other than the packaged project, e.g. to package from a private training repository a model whose components come from the published `eds-pseudo`: the model wheel then requires `eds-pseudo>=1,<2` instead of the private repository, and `code_check` no longer compares the files of the private repository with the `eds-pseudo` wheel
 - By default in multiprocessing backend, we now exchange batch data through `/dev/shm` or `/tmp` which is way faster, if they are tmpfs and have at least 1Gb free. Otherwise we use standard mp pipes as fallback.
@@ -18,6 +21,9 @@
 
 ### Fixed
 
+- `eds.llm_span_qualifier` no longer writes the raw answer on the span attributes when it does not match the output schema, they stay unset as for an unparsable answer
+- `eds.llm_markup_extractor` no longer fails when `seed` is set without `api_kwargs`
+- `eds.llm_markup_extractor` now only needs `bm25s` when `use_retriever` is set
 - The `norm()` of an `eds.dates` absolute date now keeps a zero hour or minute: `12/03/2020 à 0h30` gives `2020-03-12 00h30m` instead of `2020-03-1230m`, and `12:00:30` gives `12h00m30s` instead of `12h30s`
 - `doc._.note_datetime` now keeps the time and timezone of a `pandas.Timestamp` (for instance a `note_datetime` column read with `edsnlp.data.from_pandas`), which used to be cut to midnight
 - `edsnlp.train` now reads training and validation data with the tokenizer of the trained pipeline, instead of the default `eds` tokenizer of the converters, while `map_pipeline` on a pipeline whose components are all disabled no longer batches the stream

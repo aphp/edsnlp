@@ -1,10 +1,9 @@
+import asyncio
 import json
-import os
 import warnings
 from typing import (
     Any,
     Callable,
-    Coroutine,
     Dict,
     Iterable,
     List,
@@ -14,6 +13,7 @@ from typing import (
     Union,
 )
 
+from confit import VisibleDeprecationWarning
 from pydantic import BaseModel
 from spacy.tokens import Doc, Span
 from typing_extensions import Annotated, Literal
@@ -21,9 +21,8 @@ from typing_extensions import Annotated, Literal
 from edsnlp.core import PipelineProtocol
 from edsnlp.pipes.base import BaseSpanAttributeClassifierComponent
 from edsnlp.utils.bindings import BINDING_GETTERS, BINDING_SETTERS, AttributesArg
+from edsnlp.utils.llm import LlmInvalidReply, LlmRunner
 from edsnlp.utils.span_getters import ContextWindow, SpanGetterArg, get_spans
-
-from ..async_worker import AsyncRequestWorker
 
 
 class LlmSpanQualifier(BaseSpanAttributeClassifierComponent):
@@ -70,11 +69,12 @@ class LlmSpanQualifier(BaseSpanAttributeClassifierComponent):
     model with an OpenAI-compatible API, such as
     [vLLM](https://github.com/vllm-project/vllm).
 
-    You can store your OpenAI API key in the `OPENAI_API_KEY` environment
-    variable.
-    ```python { .no-check }
-    import os
-    os.environ["OPENAI_API_KEY"] = "your_api_key_here"
+    The second example calls the OpenAI API as the `openai` LLM service, whose
+    URL and key are read from the environment:
+
+    ```bash { data-md-color-scheme="slate" }
+    export EDSNLP_LLM_OPENAI_URL=https://api.openai.com/v1
+    export EDSNLP_LLM_OPENAI_API_KEY=your_api_key_here
     ```
 
     Start a server with the model of your choice:
@@ -84,6 +84,13 @@ class LlmSpanQualifier(BaseSpanAttributeClassifierComponent):
        --model mistral-small-24b-instruct-2501 \
        --port 8080 \
        --enable-prefix-caching
+    ```
+
+    Then point the `default` LLM service to it, in the environment of the Python
+    process (the URL is not saved with the pipeline):
+
+    ```bash { data-md-color-scheme="slate" }
+    export OPENAI_BASE_URL=http://localhost:8080/v1
     ```
 
     You can then use the `llm_span_qualifier` component as follows:
@@ -156,7 +163,6 @@ class LlmSpanQualifier(BaseSpanAttributeClassifierComponent):
         doc_to_xml = edsnlp.data.converters.DocToMarkupConverter(preset="xml")
         nlp.add_pipe(
             eds.llm_span_qualifier(
-                api_url="http://localhost:8080/v1",
                 model="mistral-small-24b-instruct-2501",
                 prompt=PROMPT,
                 span_getter="ents",
@@ -232,7 +238,7 @@ class LlmSpanQualifier(BaseSpanAttributeClassifierComponent):
         doc_to_xml = edsnlp.data.converters.DocToMarkupConverter(preset="xml")
         nlp.add_pipe(
             eds.llm_span_qualifier(
-                api_url="https://api.openai.com/v1",
+                service="openai",
                 model="gpt-5-mini",
                 prompt=PROMPT,
                 span_getter="ents",
@@ -309,10 +315,14 @@ class LlmSpanQualifier(BaseSpanAttributeClassifierComponent):
         Pipeline object.
     name : str
         Component name.
-    api_url : str
-        Base URL of the OpenAI-compatible API.
     model : str
         Model identifier exposed by the API.
+    service : str
+        Name of the LLM service, whose URL and key the runner reads from the
+        environment variables `OPENAI_BASE_URL` and `OPENAI_API_KEY` for the
+        `default` service, or `EDSNLP_LLM_<NAME>_URL` and `EDSNLP_LLM_<NAME>_API_KEY`,
+        see [LlmRunner][edsnlp.utils.llm.LlmRunner]. The URL is never saved with the
+        pipeline
     prompt : Union[str, Callable[[Union[str, Doc], List[Tuple[Union[str, Doc], str]]], List[Dict[str, str]]]]
         The prompt is the main way to control the model's behavior.
         It can be either:
@@ -351,8 +361,10 @@ class LlmSpanQualifier(BaseSpanAttributeClassifierComponent):
         by default.
     seed : Optional[int]
         Optional seed forwarded to the API.
-    max_concurrent_requests : int
-        Maximum number of concurrent span requests per batch of documents.
+    max_concurrent_requests : Optional[int]
+        Number of requests in flight at most to the URL of the service, over every LLM
+        component of the process (the smallest value applies, 64 when none is set),
+        see [LlmRunner][edsnlp.utils.llm.LlmRunner].
     api_kwargs : Dict[str, Any]
         Extra keyword arguments forwarded to `chat.completions.create`.
     on_error : Literal["raise", "warn"]
@@ -362,6 +374,16 @@ class LlmSpanQualifier(BaseSpanAttributeClassifierComponent):
         Optional timeout (in seconds) for each LLM request.
     default_headers : Optional[Dict[str, str]]
         Optional default headers for the API client.
+    max_attempts : int
+        Number of requests per span at most, a retry asks again when the
+        request failed or its answer could not be parsed.
+    cache : Optional[str]
+        Path of a SQLite file where answers are stored as they arrive, so that
+        an interrupted run resumes without asking them again, see
+        [LlmRunner][edsnlp.utils.llm.LlmRunner].
+    api_url : Optional[str]
+        Deprecated, set the URL of the service in an environment variable instead.
+        When given, it is used instead of the service URL and saved as null
     '''  # noqa: E501
 
     def __init__(
@@ -369,8 +391,8 @@ class LlmSpanQualifier(BaseSpanAttributeClassifierComponent):
         nlp: PipelineProtocol,
         name: str = "llm_span_qualifier",
         *,
-        api_url: str,
         model: str,
+        service: str = "default",
         prompt: Union[
             str,
             Callable[
@@ -393,20 +415,25 @@ class LlmSpanQualifier(BaseSpanAttributeClassifierComponent):
         max_few_shot_examples: int = -1,
         use_retriever: Optional[bool] = None,
         seed: Optional[int] = None,
-        max_concurrent_requests: int = 1,
+        max_concurrent_requests: Optional[int] = None,
         api_kwargs: Optional[Dict[str, Any]] = None,
         on_error: Literal["raise", "warn"] = "raise",
         timeout: Optional[float] = None,
         default_headers: Optional[Dict[str, str]] = {"Connection": "close"},
+        max_attempts: int = 1,
+        cache: Optional[str] = None,
+        api_url: Optional[str] = None,
     ):
-        import openai
-
+        if api_url is not None:
+            warnings.warn(
+                "`api_url` is deprecated, set the URL of the LLM service in the "
+                "OPENAI_BASE_URL environment variable (or EDSNLP_LLM_<NAME>_URL for "
+                "another `service`) instead",
+                VisibleDeprecationWarning,
+            )
         span_getter = span_getter or {"ents": True}
         self.lang = nlp.lang
-        self.api_url = api_url
-        self.model = model
         self.prompt = prompt
-        self.timeout = timeout
         self.context_window = (
             ContextWindow.validate(context_getter)
             if context_getter is not None
@@ -415,9 +442,6 @@ class LlmSpanQualifier(BaseSpanAttributeClassifierComponent):
         self.context_formatter = context_formatter or (
             lambda context_getter_output: context_getter_output.text
         )
-        self.seed = seed
-        self.api_kwargs = api_kwargs or {}
-        self.max_concurrent_requests = max_concurrent_requests
         self.on_error = on_error
 
         if attributes is None:
@@ -524,17 +548,34 @@ class LlmSpanQualifier(BaseSpanAttributeClassifierComponent):
         if self.max_few_shot_examples > 0 and use_retriever is not False:
             self.build_few_shot_retriever_(self.examples)
 
-        api_key = os.getenv(
-            "OPENAI_API_KEY", "EMPTY_API_KEY"
-        )  # API key should be non empty (even when exposing local models without auth)
-        self.client = openai.Client(base_url=self.api_url, api_key=api_key)
-        self._async_client = openai.AsyncOpenAI(
-            base_url=self.api_url,
-            api_key=api_key,
+        self.runner = LlmRunner(
+            model,
+            service=service,
+            params={
+                **(
+                    {"response_format": self.response_format}
+                    if self.response_format
+                    else {}
+                ),
+                **({"seed": seed} if seed is not None else {}),
+                **(api_kwargs or {}),
+            },
+            max_concurrency=max_concurrent_requests,
+            max_attempts=max_attempts,
+            timeout=timeout,
+            cache=cache,
             default_headers=default_headers,
         )
+        self.runner.api_url = api_url
 
         super().__init__(nlp=nlp, name=name, span_getter=span_getter)
+
+    def to_disk(self, path, *, exclude=set()):
+        """
+        Return the config overrides of the saved pipeline, where the deprecated
+        `api_url` is null, so that a loaded pipeline uses the URL of its service
+        """
+        return {"api_url": None} if self.runner.api_url else {}
 
     def _handle_err(self, msg):
         if self.on_error == "raise":
@@ -607,69 +648,32 @@ class LlmSpanQualifier(BaseSpanAttributeClassifierComponent):
             return messages
         return self.prompt(formatted_context, few_shot_examples)
 
-    def _llm_request_sync(self, messages: List[Dict[str, str]]) -> str:
-        call_kwargs = dict(self.api_kwargs)
-        if "response_format" not in call_kwargs and self.response_format is not None:
-            call_kwargs["response_format"] = self.response_format
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            seed=self.seed,
-            **call_kwargs,
-        )
-        return response.choices[0].message.content or ""
-
-    def _llm_request_coro(
-        self, messages: List[Dict[str, str]]
-    ) -> Coroutine[Any, Any, str]:
-        async def _coro():
-            call_kwargs = dict(self.api_kwargs)
-            if (
-                "response_format" not in call_kwargs
-                and self.response_format is not None
-            ):
-                call_kwargs["response_format"] = self.response_format
-            response = await self._async_client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                seed=self.seed,
-                **call_kwargs,
-            )
-            return response.choices[0].message.content or ""
-
-        return _coro()
-
-    def _parse_response(self, raw: str) -> Optional[Dict[str, Any]]:
-        text = raw.strip()
-        data = text
+    def parse_response(self, text: str) -> Dict[str, Any]:
+        """
+        Parse one answer into the values of the span attributes, used by the runner
+        which retries the answers that raise
+        """
+        data = text = text.strip()
         if self.output_schema is not None:
-            if self.scalar_schema:
-                start = 0
-                end = len(text)
-            else:
+            if not self.scalar_schema:
                 if text.startswith("```"):
-                    text = text.strip("`")
-                    text = text.strip()
-                    if text.startswith("json"):
-                        text = text[4:].strip()
-                start = text.find("{")
-                end = text.rfind("}") + 1
-            if start == -1 or end <= 0 or end <= start:
-                return None
+                    text = text.strip("`").strip().removeprefix("json").strip()
+                start, end = text.find("{"), text.rfind("}") + 1
+                if start == -1 or end <= start:
+                    raise ValueError(f"No JSON object in the LLM response: {text!r}")
+                text = text[start:end]
             try:
                 data = self.output_schema.model_validate_json(text).model_dump()
-            except Exception:
+            except ValueError:
+                # A scalar schema may get a bare string instead of a JSON one
                 try:
-                    # Interpret as a string
                     data = self.output_schema.model_validate_json(
                         json.dumps(text)
                     ).model_dump()
-                except Exception:  # pragma: no cover
-                    self._handle_err(
-                        "[llm_span_qualifier] Failed to validate LLM response"
-                        f" against the output schema: {text!r}",
-                    )
-                    data = raw
+                except ValueError:
+                    raise ValueError(
+                        f"The LLM response does not match the output schema: {text!r}"
+                    ) from None
         if self.scalar_schema:
             data = {next(iter(self.attributes.keys())): data}
         return data
@@ -726,130 +730,28 @@ class LlmSpanQualifier(BaseSpanAttributeClassifierComponent):
             },
         }
 
-    def _process_docs_async(self, docs: Iterable[Doc]) -> Iterable[Doc]:
-        worker = AsyncRequestWorker.instance()
-        pending: Dict[int, Tuple[Dict[str, Any], Span]] = {}
-        doc_states: List[Dict[str, Any]] = []
-        docs_iter = iter(docs)
-        exhausted = False
-        next_yield = 0
-
-        def make_state(doc: Doc) -> Dict[str, Any]:
-            spans = list(get_spans(doc, self.span_getter))
-            return {
-                "doc": doc,
-                "spans": spans,
-                "next_span": 0,
-                "pending": 0,
-            }
-
-        def doc_done(state: Dict[str, Any]) -> bool:
-            return state["next_span"] >= len(state["spans"]) and state["pending"] == 0
-
-        def schedule() -> None:
-            if next_yield >= len(doc_states):
-                return
-            for state in doc_states[next_yield:]:
-                while (
-                    state["next_span"] < len(state["spans"])
-                    and len(pending) < self.max_concurrent_requests
-                ):
-                    span = state["spans"][state["next_span"]]
-                    state["next_span"] += 1
-                    context_doc = self._build_context_doc(span)
-                    formatted_context = self.context_formatter(context_doc)
-                    messages = self.build_prompt(formatted_context)
-                    task_id = worker.submit(
-                        self._llm_request_coro(messages), timeout=self.timeout
-                    )
-                    pending[task_id] = (state, span)
-                    state["pending"] += 1
-                    if len(pending) >= self.max_concurrent_requests:
-                        return
-
-        while True:
-            while not exhausted and len(pending) < self.max_concurrent_requests:
-                try:
-                    doc = next(docs_iter)
-                except StopIteration:
-                    exhausted = True
-                    break
-                doc_states.append(make_state(doc))
-                schedule()
-
-            while next_yield < len(doc_states) and doc_done(
-                doc_states[next_yield]
-            ):  # pragma: no cover
-                yield doc_states[next_yield]["doc"]
-                next_yield += 1
-
-            if exhausted and len(pending) == 0 and next_yield == len(doc_states):
-                break
-
-            if len(pending) == 0:  # pragma: no cover
-                if exhausted and next_yield == len(doc_states):
-                    break
-                continue
-
-            done_task = worker.wait_for_any(pending.keys())
-            result = worker.pop_result(done_task)
-            state, span = pending.pop(done_task)
-            state["pending"] -= 1
-            raw = None
-            err = None
-            if result is not None:
-                raw, err = result
-            if err is not None:  # pragma: no cover
+    def pipe(self, docs: Iterable[Doc]) -> Iterable[Doc]:
+        async def qualify(span):
+            *messages, prompt = self.build_prompt(
+                self.context_formatter(self._build_context_doc(span))
+            )
+            try:
+                data = await self.runner.chat(messages=messages).ask(
+                    prompt["content"], validate=self.parse_response
+                )
+            except LlmInvalidReply as exc:
                 self._handle_err(
-                    f"[llm_span_qualifier] request failed for span "
-                    f"'{span.text}' in doc {span.doc._.note_id}: {err!r}"
+                    f"[llm_span_qualifier] request failed for span '{span.text}' in "
+                    f"doc {span.doc._.note_id}: {exc}"
                 )
                 data = None
-            else:
-                data = self._parse_response(str(raw))
-                if data is None:  # pragma: no cover
-                    self._handle_err(
-                        "[llm_span_qualifier] Failed to parse LLM response for span "
-                        f"'{span.text}' in doc {span.doc._.note_id}: {raw!r}"
-                    )
             self._set_values_on_span(span, data)
-            schedule()
-            while next_yield < len(doc_states) and doc_done(doc_states[next_yield]):
-                yield doc_states[next_yield]["doc"]
-                next_yield += 1
 
-    def process(self, doc: Doc) -> Doc:
-        spans = list(get_spans(doc, self.span_getter))
+        async def qualify_doc(doc):
+            await asyncio.gather(*map(qualify, get_spans(doc, self.span_getter)))
 
-        for span in spans:
-            context_doc = self._build_context_doc(span)
-            formatted_context = self.context_formatter(context_doc)
-            messages = self.build_prompt(formatted_context)
-            data = None
-            try:
-                raw = self._llm_request_sync(messages)
-            except Exception as err:  # pragma: no cover
-                self._handle_err(
-                    "[llm_span_qualifier] request failed for span "
-                    f"'{span.text}' in doc {doc._.note_id}: {err!r}"
-                )
-            else:
-                data = self._parse_response(raw)
-                if data is None:  # pragma: no cover
-                    self._handle_err(
-                        "[llm_span_qualifier] Failed to parse LLM response for span "
-                        f"'{span.text}' in doc {doc._.note_id}: {raw!r}"
-                    )
-            self._set_values_on_span(span, data)
-        return doc
+        for doc, _ in self.runner.map_docs(docs, qualify_doc):
+            yield doc
 
     def __call__(self, doc: Doc) -> Doc:
-        return self.process(doc)
-
-    def pipe(self, docs: Iterable[Doc]) -> Iterable[Doc]:
-        if self.max_concurrent_requests <= 1:  # pragma: no cover
-            for doc in docs:
-                yield self(doc)
-            return
-
-        yield from self._process_docs_async(docs)
+        return next(iter(self.pipe([doc])))

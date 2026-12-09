@@ -10,6 +10,8 @@ pytest.importorskip("openai")
 
 from typing import Optional
 
+import httpx
+import openai
 from mock_llm_service import mock_llm_service
 from pydantic import (
     BaseModel,
@@ -52,7 +54,6 @@ def test_llm_span_qualifier_sets_attributes(xml2doc, doc2xml):
     nlp = edsnlp.blank("eds")
     nlp.add_pipe(
         eds.llm_span_qualifier(
-            api_url="http://localhost:8080/v1",
             model="my-custom-model",
             prompt=PROMPT,
             output_schema=QualifierSchema,
@@ -95,7 +96,6 @@ def test_llm_span_qualifier_async_multiple_spans(xml2doc, doc2xml):
     nlp = edsnlp.blank("eds")
     nlp.add_pipe(
         eds.llm_span_qualifier(
-            api_url="http://localhost:8080/v1",
             model="my-custom-model",
             prompt=prompt,
             output_schema=QualifierSchema,
@@ -152,7 +152,6 @@ def test_llm_span_qualifier_multi_text(xml2doc, doc2xml):
 
     nlp.add_pipe(
         eds.llm_span_qualifier(
-            api_url="http://localhost:8080/v1",
             model="my-custom-model",
             prompt=PROMPT,
             output_schema=QualifierSchema,
@@ -202,7 +201,6 @@ def test_llm_span_qualifier_async_error(xml2doc, doc2xml):
     nlp = edsnlp.blank("eds")
     nlp.add_pipe(
         eds.llm_span_qualifier(
-            api_url="http://localhost:8080/v1",
             model="my-custom-model",
             prompt=PROMPT,
             output_schema=QualifierSchema,
@@ -218,7 +216,10 @@ def test_llm_span_qualifier_async_error(xml2doc, doc2xml):
 
     def responder(*, response_format, **_):
         assert_response_schema(response_format)
-        raise ValueError("Simulated error")
+        request = httpx.Request("POST", "http://localhost:8080/v1")
+        raise openai.BadRequestError(
+            "Simulated error", response=httpx.Response(400, request=request), body=None
+        )
 
     with (
         mock_llm_service(responder=responder),
@@ -242,7 +243,6 @@ def test_yes_no_schema(xml2doc, doc2xml):
     nlp = edsnlp.blank("eds")
     nlp.add_pipe(
         eds.llm_span_qualifier(
-            api_url="http://localhost:8080/v1",
             model="my-custom-model",
             prompt="""\
 Determine if the highlighted entity is negated.
@@ -292,7 +292,6 @@ def test_empty_schema(xml2doc, doc2xml):
     nlp = edsnlp.blank("eds")
     nlp.add_pipe(
         eds.llm_span_qualifier(
-            api_url="http://localhost:8080/v1",
             model="my-custom-model",
             prompt="""\
 For the highlighted entity, determine the type of the entity as a single phrase.
@@ -381,7 +380,6 @@ def test_llm_span_qualifier_custom_formatter_sets_attributes(
     nlp = edsnlp.blank("eds")
     nlp.add_pipe(
         eds.llm_span_qualifier(
-            api_url="http://localhost:8080/v1",
             model="dummy",
             name="llm",
             prompt=make_prompt_builder(system_prompt),
@@ -466,7 +464,6 @@ def test_llm_span_qualifier_custom_formatter_prompt(
     nlp = edsnlp.blank("eds")
     nlp.add_pipe(
         eds.llm_span_qualifier(
-            api_url="http://localhost:8080/v1",
             model="dummy",
             name="llm",
             prompt=make_prompt_builder(system_prompt),

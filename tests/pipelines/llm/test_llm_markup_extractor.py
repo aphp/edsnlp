@@ -3,6 +3,8 @@ import pytest
 pytest.importorskip("openai")
 
 
+import httpx
+import openai
 from mock_llm_service import mock_llm_service
 
 import edsnlp
@@ -39,7 +41,6 @@ def test_xml_markup_extractor(doc2md, md2doc):
 
     nlp.add_pipe(
         eds.llm_markup_extractor(
-            api_url="http://localhost:8080/v1",
             model="my-custom-model",
             examples=train_docs,
             prompt=prompt,
@@ -65,7 +66,7 @@ def test_xml_markup_extractor(doc2md, md2doc):
         assert doc2md(doc) == md
 
     with mock_llm_service(
-        responder=lambda **kw: ("une <diagnosis>pneumonie</diagnosis> du thorax"),
+        responder=lambda **kw: "une <diagnosis>pneumonie</diagnosis> du thorax",
     ):
         md = "Le patient a une [pneumonie](diagnosis) du thorax, c'est très grave."
         doc = md2doc(md)
@@ -82,7 +83,6 @@ def test_xml_markup_extractor_multi_text(doc2md, md2doc):
 
     nlp.add_pipe(
         eds.llm_markup_extractor(
-            api_url="http://localhost:8080/v1",
             model="my-custom-model",
             examples=train_docs,
             prompt=PROMPT,
@@ -122,7 +122,6 @@ def test_async_worker_error():
     nlp = edsnlp.blank("eds")
     nlp.add_pipe(
         eds.llm_markup_extractor(
-            api_url="http://localhost:8080/v1",
             model="my-custom-model",
             prompt=PROMPT,
             max_concurrent_requests=2,
@@ -130,7 +129,10 @@ def test_async_worker_error():
     )
 
     def responder(**kw):
-        raise ValueError("Simulated error")
+        request = httpx.Request("POST", "http://localhost:8080/v1")
+        raise openai.BadRequestError(
+            "Simulated error", response=httpx.Response(400, request=request), body=None
+        )
 
     with mock_llm_service(responder=responder), pytest.raises(RuntimeError):
         md = [
@@ -153,7 +155,6 @@ def test_context_getter_async():
     nlp.add_pipe("eds.sentences")
     nlp.add_pipe(
         eds.llm_markup_extractor(
-            api_url="http://localhost:8080/v1",
             model="my-custom-model",
             prompt=PROMPT,
             max_concurrent_requests=2,

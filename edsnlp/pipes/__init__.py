@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from .core.normalizer.spaces.factory import create_component as spaces
     from .core.sentences.factory import create_component as sentences
     from .core.terminology.factory import create_component as terminology
+    from .llm.llm_doc_qualifier.factory import create_component as llm_doc_qualifier
     from .llm.llm_markup_extractor.factory import (
         create_component as llm_markup_extractor,
     )

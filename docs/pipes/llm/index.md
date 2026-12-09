@@ -9,6 +9,7 @@ to perform various information extraction tasks.
 
 | Component                  | Description                                               |
 |----------------------------|-----------------------------------------------------------|
+| `eds.llm_doc_qualifier`    | Predict attributes of full documents using LLMs.          |
 | `eds.llm_markup_extractor` | Extract structured information using LLMs through markup. |
 | `eds.llm_span_qualifier`   | Predict attributes of spans using LLMs.                   |
 

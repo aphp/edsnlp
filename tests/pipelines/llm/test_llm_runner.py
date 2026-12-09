@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import httpx
 import openai
 import pytest
+from confit import VisibleDeprecationWarning
 from mock_llm_service import mock_llm_service
 
 from edsnlp.utils.llm import Feedback, LlmInvalidReply, LlmRunner, LlmServiceError
@@ -255,3 +256,41 @@ def test_llm_runner_map_docs_keeps_order_and_shares_slots(monkeypatch):
     # waiting for the windows of the 4 components
     assert max(n - 4 * i for i, (_, _, n) in enumerate(outputs)) < 52
 
+
+def test_llm_services_are_read_from_the_environment(tmp_path, monkeypatch):
+    import edsnlp
+    import edsnlp.pipes as eds
+
+    # Without a URL, the runner refuses to start, before any text is sent
+    monkeypatch.delenv("OPENAI_BASE_URL")
+    with pytest.raises(LlmServiceError, match="OPENAI_BASE_URL"):
+        LlmRunner("m").start()
+
+    # Two services in one pipeline, each with its own URL and key
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://local/v1")
+    monkeypatch.setenv("EDSNLP_LLM_MY_API_URL", "http://remote/v1")
+    monkeypatch.setenv("EDSNLP_LLM_MY_API_API_KEY", "secret")
+    nlp = edsnlp.blank("eds")
+    with pytest.warns(VisibleDeprecationWarning):
+        nlp.add_pipe(
+            eds.llm_markup_extractor(model="m", prompt="p", api_url="http://old/v1")
+        )
+    nlp.add_pipe(
+        eds.llm_doc_qualifier(model="m", service="my-api", prompt="p", attributes=["x"])
+    )
+
+    def client(nlp, name):
+        runner = nlp.get_pipe(name).runner
+        runner.start()
+        return str(runner.client.base_url), runner.client.api_key
+
+    assert client(nlp, "llm_markup_extractor") == ("http://old/v1/", "EMPTY")
+    assert client(nlp, "llm_doc_qualifier") == ("http://remote/v1/", "secret")
+
+    # Neither the deprecated `api_url` nor the key are saved, so the loaded pipeline
+    # calls the default service of the environment where it runs
+    nlp.to_disk(tmp_path / "model")
+    config = (tmp_path / "model" / "config.cfg").read_text()
+    assert "old" not in config and "remote" not in config and "secret" not in config
+    loaded = edsnlp.load(tmp_path / "model")
+    assert client(loaded, "llm_markup_extractor") == ("http://local/v1/", "EMPTY")

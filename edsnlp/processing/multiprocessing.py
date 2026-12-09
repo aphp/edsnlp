@@ -614,6 +614,23 @@ def get_multiprocessing_context(has_torch_pipes, process_start_method):
         "spawn" if has_torch_pipes or has_hdfs else default_method
     )
 
+    # Interactive sessions (notebooks, REPLs, `python -c`) have no main module file,
+    # so spawn and forkserver cannot import it and the workers would miss anything
+    # defined in the session. Fork inherits the parent's state instead.
+    if (
+        process_start_method is None
+        and method != "fork"
+        and "fork" in methods
+        and not getattr(sys.modules.get("__main__"), "__file__", None)
+    ):
+        warnings.warn(
+            "The main module of an interactive session cannot be imported by "
+            f"'{method}' workers, falling back to 'fork'. Pass process_start_method "
+            "explicitly to override.",
+            stacklevel=2,
+        )
+        method = "fork"
+
     # Warn for torch + fork
     if has_torch_pipes and method == "fork":
         warnings.warn(

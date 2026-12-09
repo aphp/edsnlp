@@ -863,6 +863,11 @@ def train(
                         for k, v in ld_to_dl(gather_object([flat_cum_res])).items()
                     }
                     cum_res = decompress_dict(flat_cum_res)
+                    # Before scoring, we let the trained components refresh what they
+                    # computed from their weights, e.g. cached concept embeddings
+                    for pipe in trained_pipes_local.values():
+                        if hasattr(pipe, "before_validation"):
+                            pipe.before_validation()
                     if is_main_process:
                         cum_stats = decompress_dict(flat_cum_stats)
                         val_metrics = scorer(nlp, val_docs) if val_docs else {}

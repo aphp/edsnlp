@@ -93,6 +93,14 @@ We provide step-by-step guides to get you started. We cover the following use-ca
     ---
     Quickly visualize the results of your pipeline as annotations or tables.
 
+=== card {: href=/tutorials/custom-llm-component }
+
+    :fontawesome-solid-comments:
+    **Custom LLM component**
+
+    ---
+    Write your own LLM component with `LlmRunner`, for a task the pre-built LLM components don't cover.
+
 <!-- --8<-- [end:classic-tutorials] -->
 
 ### Deep learning tutorials

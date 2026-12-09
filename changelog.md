@@ -6,6 +6,7 @@
 
 - New `LlmRunner` (`edsnlp.utils.llm`) to write your own LLM annotation flows on an OpenAI-compatible API: `runner.map_docs(docs, fn)` runs an async `fn(doc)` on many docs at once, and `await chat.ask(prompt, validate)` asks a turn again until `validate` accepts the reply. We store the replies in a SQLite cache, so a stopped or edited run only sends the requests that changed
 - New `eds.llm_doc_qualifier` component to predict attributes of whole documents with an LLM, with one value per sampled answer when `n` is above 1
+- New [Writing a custom LLM component](https://aphp.github.io/edsnlp/latest/tutorials/custom-llm-component/) tutorial, which links a stopped treatment to the reason it was stopped with `LlmRunner`, and [LLMs in EDS-NLP](https://aphp.github.io/edsnlp/latest/concepts/llms/) concept page
 - LLM components now send their requests through `LlmRunner` and accept `max_attempts` and `cache`. Since components that call the same server share its request slots, a doc now goes through every LLM component of a pipeline without waiting for the later docs
 - `edsnlp.train` now calls `before_validation()` on the trained components that define it before each validation, e.g. to refresh embeddings that a component cached from its weights
 - A custom metric of `GenericScorer` can now define `clean_doc(doc)` to clean the copies of the docs it predicts on, e.g. to keep the gold spans that a relation model reads

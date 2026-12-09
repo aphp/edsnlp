@@ -53,6 +53,7 @@ nav:
       - tutorials/multiple-texts.md
       - tutorials/hpc.md
       - advanced-tutorials/fastapi.md
+      - tutorials/custom-llm-component.md
       - tutorials/make-a-training-script.md
       - tutorials/training-ner.md
       - tutorials/training-span-classifier.md
@@ -194,6 +195,7 @@ nav:
       - concepts/pipeline.md
       - concepts/torch-component.md
       - concepts/inference.md
+      - concepts/llms.md
   - Metrics:
       - metrics/index.md
       - metrics/ner.md

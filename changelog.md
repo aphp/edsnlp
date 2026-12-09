@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- New `LlmRunner` (`edsnlp.utils.llm`) to write your own LLM annotation flows on an OpenAI-compatible API: `runner.map_docs(docs, fn)` runs an async `fn(doc)` on many docs at once, and `await chat.ask(prompt, validate)` asks a turn again until `validate` accepts the reply. We store the replies in a SQLite cache, so a stopped or edited run only sends the requests that changed
+
 ### Changed
 
 - `edsnlp.package` now uses `uv_build` as a build backend instead of hatchling, speeding up model packaging by a factor up to 2 for large models

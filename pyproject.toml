@@ -355,6 +355,7 @@ include = ["edsnlp*"]
 
 [project.entry-points."spacy_misc"]
 "eds.span_context_getter" = "edsnlp.utils.span_getters:make_span_context_getter"
+"eds.llm_runner" = "edsnlp.utils.llm:LlmRunner"
 
 [project.entry-points."spacy_languages"]
 "eds" = "edsnlp.language:EDSLanguage"

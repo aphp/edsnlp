@@ -47,22 +47,18 @@ def mock_llm_service(responder, *, base_url="http://localhost:8080/v1"):
                 plain_fragment = tag_pattern.sub("", content)
                 if plain_fragment and plain_fragment in user_text:
                     content = user_text.replace(plain_fragment, content, 1)
-            return SimpleNamespace(
-                choices=[
-                    SimpleNamespace(
-                        message=SimpleNamespace(content=content),
-                    )
-                ]
-            )
+            result = {"choices": [{"message": {"content": content}}]}
 
         if isinstance(result, dict) and "choices" in result:
             return SimpleNamespace(
                 choices=[
                     SimpleNamespace(
-                        message=SimpleNamespace(content=choice["message"]["content"])
+                        message=SimpleNamespace(content=choice["message"]["content"]),
+                        finish_reason="stop",
                     )
                     for choice in result["choices"]
-                ]
+                ],
+                usage=None,
             )
 
         return result
@@ -96,7 +92,8 @@ def mock_llm_service(responder, *, base_url="http://localhost:8080/v1"):
             result = await result
         return to_openai_response(result, messages=kwargs.get("messages"))
 
-    with patch.object(Completions, "create", sync_create), patch.object(
-        AsyncCompletions, "create", async_create
+    with (
+        patch.object(Completions, "create", sync_create),
+        patch.object(AsyncCompletions, "create", async_create),
     ):
         yield

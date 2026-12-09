@@ -511,6 +511,11 @@ class Stream(metaclass=MetaStream):
             - "spawn" is the default start method on Windows and is the safest start
                 method, but it is not available on Unix systems and is slower than
                 "fork".
+
+            When left unset in an interactive session (a notebook, the REPL, `python
+            -c`), "fork" is used even for deep-learning pipes, because "spawn" and
+            "forkserver" cannot import the main module there and the workers would
+            lose everything defined in the session.
         gpu_worker_devices: Optional[List[str]]
             List of GPU devices to use for the GPU workers. Defaults to all available
             devices, one worker per device. Only used with "multiprocessing" backend.

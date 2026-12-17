@@ -33,6 +33,8 @@ negation_examples: List[str] = [
     "Le résultat ne permet pas d'exclure un <ent negated=false>SMD</ent>",
     "Situation aggravée par une <ent negated=false>neutropénie fébrile</ent>."
     "Patient est traité d'une cure d'<ent negated=false>ALECTINIB</ent> depuis le ...",
+    "La patiente ne prend du <ent negated=false>plaquenil</ent> que le soir.",
+    "Né par <ent negated=false>césarienne</ent>.",
 ]
 
 

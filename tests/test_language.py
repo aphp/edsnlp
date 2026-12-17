@@ -47,7 +47,7 @@ def test_eds_lex_attrs_capitals(word):
 
 def test_eds_tokenizer_whitespace():
     nlp = spacy.blank("eds")
-    tokenized = [(w.text, w.whitespace_) for w in nlp("Lorem\xA0Ipsum\tDolor Sit Amet")]
+    tokenized = [(w.text, w.whitespace_) for w in nlp("Lorem\xa0Ipsum\tDolor Sit Amet")]
     assert tokenized == [
         ("Lorem", " "),
         ("Ipsum", ""),
@@ -93,3 +93,10 @@ def test_eds_tokenizer_exceptions():
         ("A", ""),
         ("0", ""),
     ]
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "’", "´"])
+def test_eds_tokenizer_apostrophes(apostrophe):
+    nlp = spacy.blank("eds")
+    doc = nlp(f"Pas d{apostrophe}autre signe")
+    assert [w.text for w in doc] == ["Pas", f"d{apostrophe}", "autre", "signe"]

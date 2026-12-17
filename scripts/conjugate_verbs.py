@@ -35,17 +35,17 @@ def conjugate_verb(
         Normalized dataframe containing all conjugated forms
         for the verb.
     """
+    # Impersonal forms (infinitive, present participle) come without a person
+    forms = [
+        form if len(form) == 4 else (*form[:2], None, form[2])
+        for form in conjugator.conjugate(verb).iterate()
+    ]
+    df = pd.DataFrame(forms, columns=["mode", "tense", "person", "term"])
 
-    df = pd.DataFrame(
-        conjugator.conjugate(verb).iterate(),
-        columns=["mode", "tense", "person", "term"],
-    )
-
-    df.term = df.term.fillna(df.person)
-    df.loc[df.person == df.term, "person"] = None
+    # Defective verbs (e.g. "échoir") have no term for some persons
+    df = df.dropna(subset=["term"])
 
     df.insert(0, "verb", verb)
-
     return df
 
 

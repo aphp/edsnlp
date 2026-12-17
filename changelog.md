@@ -23,6 +23,7 @@
 - `eds.ner_overlap` recall no longer changes from one run to the next, since a gold entity that overlaps a prediction of its label and a prediction of another label as much now always counts as found (the order of a set used to decide)
 - `eds.ner_crf` now computes its `joint` and `marginal` losses on windows of `window` words, like the decoding, and no longer along the whole training sequence. On sequences of several hundred words, the loss along the whole sequence went back up during training when the embedding was an `eds.text_cnn`, so models had to be trained on short pieces
 - `eds.transformer` with `max_tokens_per_device="auto"` now sizes its forward passes from the GPU memory that its process can still allocate. Before, it counted on the memory of the whole GPU, so on a GPU shared with other processes or under a memory limit (e.g. with MPS), it started with forward passes that could not fit and only shrank them after an out of memory error
+- The `eds` tokenizer now keeps the apostrophes `’` and `´` attached to the elided word, like `'` (`d’autre` gives `d’` + `autre` instead of `d` + `’` + `autre`), so that qualifier patterns such as `pas d'autre` also match
 
 ## v0.24.0 (2026-11-13)
 

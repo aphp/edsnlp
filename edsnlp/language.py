@@ -61,7 +61,7 @@ class EDSTokenizer(Tokenizer):
         punct = "[:punct:]" + "\"'ˊ＂〃ײ᳓″״‶˶ʺ“”˝"
         num_like = r"\d+(?:[.,]\d(?![.,]?[0-9])|(?![.,]?[0-9]))?"
         sep = rf"\d{punct}'\n[:space:]"
-        default = rf"[^{sep}]+(?:['ˊ](?=[[:alpha:]]|$))?"
+        default = rf"[^{sep}]+(?:['ˊ’´](?=[[:alpha:]]|$))?"
         exceptions = "|".join(TOKENIZER_EXCEPTIONS)
         acronym = r"[A-Z][A-Z0-9]*[.](?=[^\W])"
         self.word_regex = regex.compile(

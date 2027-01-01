@@ -10,7 +10,7 @@ edsnlp/core/__init__.py                                                         
 edsnlp/core/pipeline.py                                                                   461      5  98.92%   605, 713-715, 745
 edsnlp/core/registries.py                                                                 222      3  98.65%   139, 144, 149
 edsnlp/core/stream.py                                                                     429      5  98.83%   156, 204-205, 1129-1130
-edsnlp/core/torch_component.py                                                            190      3  98.42%   282, 408, 454
+edsnlp/core/torch_component.py                                                            191      3  98.43%   284, 410, 456
 edsnlp/data/__init__.py                                                                     3      0 100.00%
 edsnlp/data/base.py                                                                       101      0 100.00%
 edsnlp/data/brat.py                                                                         5      0 100.00%
@@ -460,4 +460,4 @@ edsnlp/utils/stream_sentinels.py                                                
 edsnlp/utils/torch.py                                                                      81      9  88.89%   103, 119, 122-128, 144
 edsnlp/utils/typing.py                                                                     45      1  97.78%   43
 ----------------------------------------------------------------------------------------------------------------------
-TOTAL                                                                                   15344    263  98.29%
+TOTAL                                                                                   15345    263  98.29%
